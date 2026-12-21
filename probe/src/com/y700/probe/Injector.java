@@ -1098,9 +1098,60 @@ public class Injector {
      * 同包名任务若在 display 0，直接用 root 的 moveRootTaskToDisplay 迁到目标 VD，再执行启动。
      * 这样保留已有任务状态，又不会被系统把普通界面的任务带到前台；已在 VD 的任务不重复搬移。
      */
+    /**
+     * “主页”按钮不是系统 HOME，而是启动我们自己的 DeskActivity；正在播放且允许自动画中画的视频应用
+     * （如视界 MPV）会把它当成离开应用，被系统缩成右下角 PiP。回桌面前临时把当前可见第三方任务的
+     * PICTURE_IN_PICTURE 设为 ignore，桌面稳定后恢复原 appop，这样主页只把播放应用留在后台全屏任务里。
+     */
+    static java.util.Map<String, String> suppressPipForHome(int vd) {
+        java.util.LinkedHashMap<String, String> saved = new java.util.LinkedHashMap<>();
+        try {
+            Object svc = atmService();
+            for (Object t : tasksOnDisplay(svc, vd)) {
+                Object vis = fieldOf(t, "visible");
+                if (!Boolean.TRUE.equals(vis)) continue;
+                android.content.ComponentName cn = componentOfTask(t);
+                if (cn == null) continue;
+                String pkg = cn.getPackageName();
+                if (pkg == null || "com.y700.probe".equals(pkg)) continue;
+                String cur = shOut("/system/bin/cmd appops get " + pkg + " PICTURE_IN_PICTURE").trim();
+                int colon = cur.lastIndexOf(':');
+                if (colon < 0) { log("pip home skip pkg=" + pkg + " op=" + cur); continue; }
+                String mode = cur.substring(colon + 1).trim();
+                int semi = mode.indexOf(';');
+                if (semi >= 0) mode = mode.substring(0, semi).trim();
+                if (mode.isEmpty() || "ignore".equals(mode) || "errored".equals(mode)) continue;
+                shOut("/system/bin/cmd appops set " + pkg + " PICTURE_IN_PICTURE ignore");
+                String chk = shOut("/system/bin/cmd appops get " + pkg + " PICTURE_IN_PICTURE").trim();
+                if (chk.contains("ignore")) {
+                    saved.put(pkg, mode);
+                    log("pip home suppress pkg=" + pkg + " was=" + mode);
+                } else {
+                    log("pip home suppress failed pkg=" + pkg + " op=" + chk);
+                }
+            }
+        } catch (Throwable t) {
+            log("pip home suppress err " + t);
+        }
+        return saved;
+    }
+
+    static void restorePipAfterHome(java.util.Map<String, String> saved) {
+        if (saved == null) return;
+        for (java.util.Map.Entry<String, String> e : saved.entrySet()) {
+            String out = shOut("/system/bin/cmd appops set " + e.getKey() + " PICTURE_IN_PICTURE " + e.getValue()).trim();
+            String chk = shOut("/system/bin/cmd appops get " + e.getKey() + " PICTURE_IN_PICTURE").trim();
+            log("pip home restore pkg=" + e.getKey() + " to=" + e.getValue() + " result=" + chk + (out.isEmpty() ? "" : " " + out));
+        }
+    }
+
     static void launchOnVd(final int vd, final String rest) {
         new Thread(() -> {
             String pkg = launchPkgOf(rest);
+            java.util.Map<String, String> pipSaved = null;
+            if ("com.y700.probe".equals(pkg) && rest.contains("DeskActivity")) {
+                pipSaved = suppressPipForHome(vd);
+            }
             if (pkg != null && !"com.y700.probe".equals(pkg)) {
                 try {
                     Object svc = atmService();
@@ -1128,6 +1179,10 @@ public class Injector {
                 }
             }
             runAmAsync("/system/bin/am start --display " + vd + " --windowingMode 1 " + rest);
+            if (pipSaved != null && !pipSaved.isEmpty()) {
+                try { Thread.sleep(800); } catch (InterruptedException ignored) { }
+                restorePipAfterHome(pipSaved);
+            }
         }, "am-launch").start();
     }
 
