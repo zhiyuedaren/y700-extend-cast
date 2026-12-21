@@ -11,7 +11,7 @@
 1. 用户的目标、已确认的需求与设计取舍都在本文第 1～2 节，**不要重新问一遍已经定下来的事**。
 2. 当前代码能编译、能跑：虚拟屏 + 电视/平板双路同帧输出 + 预览触控/双指注入 + 虚拟桌面/应用面板/内置键盘/最近任务/兼容镜像按钮均已实现。
 3. **唯一阻塞性 bug**：内置键盘向虚拟屏输入文字时，只有第一个字符能到；直接给守护进程发 `txt <base64>` 也只进 1 个字符，而系统 `input -d <vd> text` 正常。最后一次改动（`Injector` 的 `injMode(ev, 1)` 同步注入）已构建并部署，但**未验证成功**，详见第 6 节。
-4. 未打包 JDK/SDK（1.2GB）。新电脑按第 4 节装好工具、解压到 `D:\WORK\Y700` 即可（脚本里的路径是硬编码的）。`.tools/debug.keystore` 已附带，保留同一签名，可直接 `adb install -r` 覆盖。
+4. 构建工具链统一放在 `D:\dev\tools`（JDK17 + Android SDK + adb，各项目共用，已配用户环境变量与 PATH，详见第 4 节）；`.tools/debug.keystore` 已附带，保留同一签名，可直接 `adb install -r` 覆盖。
 5. 与用户的协作约定：**每 ≤10 分钟汇报一次进度**；**保持平板常亮**（息屏可能导致 HDMI 输出退出）；用户常不在电脑前，电视画面此前靠 IP 摄像头看（现在可能没电），也可用 `adb root screencap`（见第 5 节）。
 
 ---
@@ -89,7 +89,7 @@ Y700/
 │  ├─ service.sh               ← 开机：常亮、清理残留 wm size/density、放行权限、启动守护；HDMI 插入自动拉起 App(auto)
 │  └─ app/Y700Probe.apk        ← 预编译 APK（与当前源码一致，sha256 1d63ae99…）
 ├─ tools/
-│  ├─ deploy.sh                ← 安装 APK + 推送模块 + 重启守护（依赖 .tools/adb 与设备在线）
+│  ├─ deploy.sh                ← 安装 APK + 推送模块 + 重启守护（依赖 D:\dev\tools 的 adb 与设备在线）
 │  ├─ deploy_daemon.sh         ← 设备端守护重启脚本（deploy.sh 会推到 /data/local/tmp）
 │  └─ eyes.py                  ← 用平板 root screencap 截内屏/电视/虚拟屏（需 Python + Pillow）
 ├─ .tools/
@@ -98,22 +98,24 @@ Y700/
 └─ .workbuddy/memory/          ← 工作记录（2026-12-16.md、2026-12-17.md，含踩坑与状态）
 ```
 
-**未包含**：`.tools/` 下的 JDK17、Android SDK、platform-tools、浏览器缓存、`cmdtools.zip` 等（共 1.2GB）；`tmp/` 下大体积原始 PNG；构建中间产物 `probe/out/`（干净重编即可）。
+**未包含**：JDK17、Android SDK、platform-tools（已统一到 `D:\dev\tools`，不随仓库分发）；`.tools/` 下的浏览器缓存、`jdk17.zip`、`pt.zip` 等临时文件（共 1.2GB）；`tmp/` 下大体积原始 PNG；构建中间产物 `probe/out/`（干净重编即可）。
 
-## 4. 在新电脑上恢复环境
+## 4. 开发环境（工具链统一在 `D:\dev\tools`）
 
-目标：把包解压成 `D:\WORK\Y700\`（目录名保持，脚本里大量硬编码此路径；若换盘/路径，改 `probe/build.bat`、`tools/deploy.sh`、`tools/eyes.py` 里的路径）。
+JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共用；`probe/build.bat`、`tools/deploy.sh`、`tools/eyes.py` 等脚本直接引用该路径，**不要**再往项目里放 `.tools/jdk17`、`.tools/sdk`。
 
-1. **JDK 17**：装到 `D:\WORK\Y700\.tools\jdk17\jdk-17.0.21.1+2`（原环境为 17.0.21.1+2，如用别的 JDK17 路径改 `build.bat` 的 `JAVA_HOME`）。
-2. **Android SDK**：`D:\WORK\Y700\.tools\sdk\`，只需：
-   - `platforms\android-35\android.jar`
-   - `build-tools\35.0.0\`（aapt2 / d8 / zipalign / apksigner）
-   - 另装 `platform-tools`（adb）到 `D:\WORK\Y700\.tools\platform-tools\adb.exe`
-   （原环境用命令行 sdkmanager 下载；licenses 已接受，可参考旧记录。）
-3. **确认密钥**：`D:\WORK\Y700\.tools\debug.keystore` 已随包附带；`build.bat` 在该文件不存在时会**重新生成**新密钥，那样旧 App 必须卸载重装才能覆盖安装。
-4. **Python 3 + Pillow**（可选，仅 `tools/eyes.py` 截屏用）。
-5. **Git Bash**（原环境用 MSYS bash；所有 adb 命令前加 `export MSYS_NO_PATHCONV=1` 防路径被改写）。
-6. 连设备（同一 Wi-Fi；IP 可能变，先 `ping` 或看路由器）：
+| 组件 | 位置 | 说明 |
+|---|---|---|
+| JDK 17 | `D:\dev\tools\jdk17` | OpenJDK 17.0.21.1+2 |
+| Android SDK | `D:\dev\tools\android-sdk` | `platforms\android-35`、`build-tools\35.0.0`（aapt2 / d8 / zipalign / apksigner）、`cmdline-tools\latest`、`licenses` |
+| adb | `D:\dev\tools\android-sdk\platform-tools\adb.exe` | 已在 PATH 内，可直接 `adb` |
+
+- 用户级环境变量已配置：`JAVA_HOME=D:\dev\tools\jdk17`、`ANDROID_HOME=D:\dev\tools\android-sdk`、`ANDROID_SDK_ROOT=D:\dev\tools\android-sdk`；PATH 追加了 `jdk17\bin`、`platform-tools`、`build-tools\35.0.0`、`cmdline-tools\latest\bin`，**新开终端**即生效。
+- 新电脑 / 重装系统：按上表装一份 JDK17 + Android SDK 到 `D:\dev\tools`，补同样的用户环境变量即可（`sdkmanager` 在 `cmdline-tools\latest\bin`，licenses 已接受）。
+- **确认密钥**：项目内 `.tools\debug.keystore` 已随仓库附带；`build.bat` 在该文件不存在时会**重新生成**新密钥，那样旧 App 必须卸载重装才能覆盖安装。
+- **Python 3 + Pillow**（可选，仅 `tools/eyes.py` 截屏用）。
+- **Git Bash**（所有 adb 命令前加 `export MSYS_NO_PATHCONV=1` 防路径被改写）。
+- **连设备**（同一 Wi-Fi；IP 可能变，先 `ping` 或看路由器）：
    ```
    adb connect 192.168.124.9:5555
    adb devices
@@ -122,8 +124,8 @@ Y700/
 
 ### 构建与部署
 
-- 构建（在 `D:\WORK\Y700\probe`）：`build.bat`（PowerShell 或 cmd 均可）。成功输出 `BUILD_OK ...\probe\out\probe.apk`。
-- 一键部署（Git Bash）：`bash /d/WORK/Y700/tools/deploy.sh`
+- 构建（在项目 `probe\` 目录）：`build.bat`（PowerShell 或 cmd 均可；PowerShell 直接 `.\build.bat`）。成功输出 `BUILD_OK ...\probe\out\probe.apk`。
+- 一键部署（Git Bash，在项目根目录）：`bash tools/deploy.sh`
   做的事：`adb install -r probe/out/probe.apk`；把 `service.sh`、`module.prop`、`app/Y700Probe.apk` 推到 `/data/local/tmp`；调用 `tools/deploy_daemon.sh` 覆盖到 `/data/adb/modules/y700ext/` 并杀掉重启 `app_process` 守护进程。
 - 手动启动 App（注意 `--display 0`，否则可能落到电视上变 ZUI 小窗）：
   ```

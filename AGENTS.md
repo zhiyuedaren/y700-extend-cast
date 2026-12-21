@@ -11,7 +11,8 @@
 - 已有图/脚本：`vd_principle_diagram.png` + `draw_vd_diagram.py`（虚拟屏原理图），改文字重跑即可。
 
 ## 构建 / 部署 / 验证（Git Bash 先 `export MSYS_NO_PATHCONV=1`；PowerShell 可用）
-- 构建：`cmd /c "probe\build.bat"` → 以输出 `BUILD_OK` 为准（stderr 可能有 javac 警告）。
+- 工具链统一在 `D:\dev\tools`：JDK17 = `D:\dev\tools\jdk17`，Android SDK = `D:\dev\tools\android-sdk`（adb 在 `platform-tools\`，build-tools 为 `35.0.0`）。已配置用户级 `JAVA_HOME` / `ANDROID_HOME` / `ANDROID_SDK_ROOT` 与 PATH，**新开终端**后 `java`、`javac`、`adb`、`aapt2` 可直接调用；所有项目共用这一份，不要再往项目里拷贝工具。
+- 构建：`cmd /c "probe\build.bat"` 或 PowerShell `.\probe\build.bat` → 以输出 `BUILD_OK` 为准（stderr 可能有 javac 警告）。
 - 装 App：`D:\dev\tools\android-sdk\platform-tools\adb.exe -s 192.168.124.9:5555 install -r --no-incremental probe\out\probe.apk`（装成功后可 `Copy-Item probe\out\probe.apk module\y700ext\app\Y700Probe.apk -Force` 同步副本）。
 - 启动：`adb -s 192.168.124.9:5555 shell "am start --display 0 -n com.y700.probe/.MainActivity"`（加 `--ez auto true` 自动开始投送；**必须带 `--display 0`**）。
 - 日志：`adb -s 192.168.124.9:5555 logcat -d -s Y700Probe:* Y700Injector:* Y700Pad:* Y700Panel:* Y700Desk:* Y700Bridge:* | tail -40`
@@ -34,7 +35,7 @@
 6. 画图/示意图任务：写可重跑脚本（Python+Pillow 或 HTML）生成 PNG 到项目根 → `read_image` 自检 2–3 轮修溢出/断行 → `present` → 用 `![说明](D:/code/Y700/y700-extend-cast/xxx.png)` 内联交付。
 
 ## 真机验证与操作硬约束（历史踩坑，必须遵守）
-- **设备锁定**：只用平板 `192.168.124.9:5555`；不要用 `emulator-5554`、`:5554`、`192.128.168.*` 等错误设备/地址。每条命令用完整路径 `D:\dev\tools\android-sdk\platform-tools\adb.exe`（裸 `adb` 可能不在 PATH）。操作前先 `devices` 确认，不在线先 `connect 192.168.124.9:5555`。
+- **设备锁定**：只用平板 `192.168.124.9:5555`；不要用 `emulator-5554`、`:5554`、`192.128.168.*` 等错误设备/地址。每条命令用完整路径 `D:\dev\tools\android-sdk\platform-tools\adb.exe`（adb 已在 PATH，但脚本里仍建议写完整路径）。操作前先 `devices` 确认，不在线先 `connect 192.168.124.9:5555`。
 - **不要调用 `cua_run_code`**：曾因 `pwsh`/`print` 未定义白费一步；命令走终端工具，脚本写成 `.py` 用 Python 跑。
 - **截图**：必须 `cmd /c "D:\dev\tools\android-sdk\platform-tools\adb.exe -s 192.168.124.9:5555 exec-out screencap -p > tmp_xxx.png"`；截完先检查文件大小（≥10KB）再 `read_image`；文件损坏/找不到就重截，不要盲读。
 - **不猜坐标**：点按/滑动前先读对应 View 的 `onDraw`/`onTouchEvent` 或日志确认几何（设计坐标、缩放、偏移、触摸阈值）。一次不中就查 `Y700Panel` / `Y700Desk` 的 hit/idx 日志校正，不要连续盲试；读图按原图坐标换算，不要拿预览缩略图坐标直接点。

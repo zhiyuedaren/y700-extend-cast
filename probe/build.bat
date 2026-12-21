@@ -2,7 +2,7 @@
 setlocal
 set JAVA_HOME=D:\dev\tools\jdk17
 set SDK=D:\dev\tools\android-sdk
-set BT=%SDK%\build-tools\36.0.0
+set BT=%SDK%\build-tools\35.0.0
 set AJ=%SDK%\platforms\android-35\android.jar
 set KS=%~dp0..\.tools\debug.keystore
 set OUT=%~dp0out
