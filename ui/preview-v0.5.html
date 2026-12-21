@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Y700 扩展投送 · UI 预览 v0.5</title>
+<style>
+:root{
+  --bg:#0A0F0E; --surface:#141D1A; --surface2:#1A2622; --line:#26342F; --line2:#334640;
+  --text:#F1F5F2; --text2:#B7C4BE; --muted:#83958D; --faint:#5E7169;
+  --jade:#4ADEA8; --jade-strong:#2FC98F; --jade-soft:#7BEBC2; --jade-ink:#052017;
+  --blue:#7DB7E8; --amber:#F2B866; --red:#FF7A76;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:1002px;overflow:hidden;background:#0A0F0E}
+body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;color:var(--text);-webkit-font-smoothing:antialiased}
+.artboard{position:relative;width:1600px;height:1002px;overflow:hidden;display:none}
+body[data-screen="cast"] .cast{display:block}
+body[data-screen="palette"] .palette{display:block}
+body[data-screen="home"] .home{display:block}
+svg.ic{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ================= CAST SCREEN ================= */
+.cast{background:#0A0F0E}
+/* 真实投送画面是 16:9：1600×900，位于顶部 HUD（0..102）下方并铺到底边；绝不再拉伸成 16:10 */
+.cast .video{position:absolute;left:0;right:0;top:102px;bottom:0;overflow:hidden}
+.cast .video svg{display:block;width:100%;height:100%}
+.cast .vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 46%,transparent 48%,rgba(2,6,8,.58) 100%)}
+.cast .top-scrim{position:absolute;left:0;right:0;top:0;height:102px;background:linear-gradient(180deg,rgba(3,8,7,.55) 0%,rgba(3,8,7,0) 100%)}
+.cast .bottom-scrim{position:absolute;left:0;right:0;bottom:0;height:240px;background:linear-gradient(180deg,rgba(3,7,6,0) 0%,rgba(3,7,6,.52) 52%,rgba(3,7,6,.90) 100%)}
+
+.hud{position:absolute;left:28px;right:28px;top:18px;height:84px;display:flex;align-items:center;padding:0 22px 0 19px;
+  border-radius:25px;background:rgba(9,16,14,.82);border:1px solid rgba(155,235,205,.16);
+  box-shadow:0 16px 38px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.06);
+  backdrop-filter:blur(22px) saturate(128%)}
+.brand{display:flex;align-items:center;gap:12px;flex:none}
+.brand-mark{width:44px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;color:var(--jade-ink);
+  background:linear-gradient(145deg,#78EDC3 0%,#42D8A1 46%,#27B985 100%);box-shadow:0 5px 16px rgba(47,201,143,.30),inset 0 1px 0 rgba(255,255,255,.4)}
+.brand-mark svg{width:25px;height:25px}
+.brand-title{font-size:20px;font-weight:700;letter-spacing:.4px;line-height:26px;color:#F4F8F5;white-space:nowrap}
+.brand-sub{font-size:12.5px;color:#90A49B;line-height:18px;letter-spacing:.4px;white-space:nowrap}
+.vr{width:1px;height:44px;background:linear-gradient(180deg,transparent,rgba(255,255,255,.16) 25%,rgba(255,255,255,.16) 75%,transparent);margin:0 22px 0 19px;flex:none}
+.metric{display:flex;flex-direction:column;justify-content:center;flex:none;height:62px}
+.metric .lab{font-size:13px;line-height:17px;color:#93A89F;letter-spacing:.6px;white-space:nowrap}
+.metric .val{display:flex;align-items:baseline;gap:6px;line-height:33px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.metric .val b{font-size:26px;font-weight:650;letter-spacing:.1px;color:#F3F7F4;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+.metric .val small{font-size:13.5px;color:#93A89F;font-weight:500}
+.metric .val b.jade{color:var(--jade);text-shadow:0 0 18px rgba(74,222,168,.25)}
+.metric .sub{font-size:12.5px;line-height:17px;color:#93A89F;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.metric .sub.jade{color:#72E9BD}
+.metric .sub .dot{width:6px;height:6px;border-radius:50%;background:var(--jade);box-shadow:0 0 8px rgba(74,222,168,.8)}
+.metric .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.11);margin-top:6px;overflow:hidden}
+.metric .bar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,#27B985,#7BEBC2)}
+.m-out{width:190px}
+.m-fps{width:128px;margin-left:24px}
+.m-render{width:188px;margin-left:24px}
+.m-gpu{width:92px;margin-left:24px}
+.m-cpu{width:92px;margin-left:22px}
+.hud .chip{margin-left:auto;display:flex;align-items:center;gap:8px;height:40px;padding:0 15px 0 13px;border-radius:14px;
+  font-size:13.5px;color:#D0DDD6;letter-spacing:.15px;white-space:nowrap;background:rgba(255,255,255,.065);border:1px solid rgba(255,255,255,.10)}
+.hud .chip svg{width:18px;height:18px;color:#9FB5AB;stroke-width:1.9}
+
+.dock{position:absolute;left:28px;right:28px;bottom:16px;height:84px;border-radius:27px;display:flex;align-items:center;padding:0 15px 0 13px;
+  background:rgba(9,16,14,.86);border:1px solid rgba(155,235,205,.16);
+  box-shadow:0 18px 42px rgba(0,0,0,.40),inset 0 1px 0 rgba(255,255,255,.06);
+  backdrop-filter:blur(24px) saturate(128%)}
+.nav{display:flex;align-items:center;gap:7px;flex:none}
+.nav button,.disconnect{appearance:none;font-family:inherit;cursor:pointer;border:0;outline:0}
+.nav button{width:88px;height:62px;border-radius:19px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  color:#D2DED8;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.075);transition:.15s}
+.nav button svg{width:24px;height:24px;stroke-width:1.75}
+.nav button span{font-size:14px;line-height:18px;font-weight:500;letter-spacing:.4px}
+.nav button.hot{color:#EDF5F0;background:rgba(255,255,255,.095);border-color:rgba(255,255,255,.12)}
+.nav button.hot svg{color:var(--jade-soft)}
+.hint{display:flex;align-items:center;justify-content:center;gap:12px;flex:1;margin:0 14px;min-width:0}
+.hint-icon{width:42px;height:42px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--jade);background:rgba(74,222,168,.12);border:1px solid rgba(74,222,168,.28);flex:none}
+.hint-icon svg{width:22px;height:22px}
+.hint-title{font-size:15px;line-height:21px;font-weight:600;color:#EDF4F0;letter-spacing:.2px;white-space:nowrap}
+.hint-title em{font-style:normal;color:var(--jade);font-weight:600}
+.hint-sub{font-size:13px;line-height:19px;color:#92A79D;white-space:nowrap;letter-spacing:.1px}
+.right{margin-left:auto;display:flex;align-items:center;gap:11px;flex:none}
+.seg{height:62px;padding:5px;border-radius:20px;display:flex;align-items:center;gap:2px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.075)}
+.seg .opt{height:50px;padding:0 17px;border-radius:15px;display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600;letter-spacing:.2px;white-space:nowrap}
+.seg .opt svg{width:21px;height:21px}
+.seg .on{color:var(--jade-ink);background:linear-gradient(180deg,#73EDC1 0%,#42D8A1 100%);box-shadow:0 4px 14px rgba(47,201,143,.24),inset 0 1px 0 rgba(255,255,255,.35)}
+.seg .off{color:#A8BAB0;font-weight:500}
+.disconnect{height:62px;padding:0 20px 0 17px;border-radius:19px;display:flex;align-items:center;gap:9px;font-size:15.5px;font-weight:600;letter-spacing:.3px;
+  color:#FF9B95;background:rgba(255,122,118,.11);border:1px solid rgba(255,122,118,.28)}
+.disconnect svg{width:22px;height:22px;stroke-width:1.9}
+
+/* ================= PALETTE BOARD ================= */
+.palette{background:
+  radial-gradient(900px 520px at 88% -8%,rgba(74,222,168,.10),transparent 68%),
+  radial-gradient(800px 500px at -8% 108%,rgba(125,183,232,.055),transparent 70%),
+  #0A0F0E;padding:54px 64px 48px}
+.p-head{display:flex;justify-content:space-between;align-items:flex-start}
+.p-kicker{font-size:12px;letter-spacing:3.2px;color:var(--jade);font-weight:600;margin-bottom:14px}
+.p-head h1{font-size:46px;line-height:58px;letter-spacing:1px;font-weight:700;color:#F4F8F5}
+.p-head h1 span{color:var(--jade);font-weight:500;margin-left:12px}
+.p-head p{margin-top:14px;font-size:17px;line-height:29px;color:#BCCBC4;max-width:1080px}
+.p-ver{font-size:11px;letter-spacing:1.6px;color:var(--faint);text-align:right;line-height:20px;padding-top:4px}
+.p-body{display:flex;gap:34px;margin-top:34px}
+.p-left{width:900px;flex:none}
+.p-sec{display:flex;align-items:center;gap:10px;font-size:12px;letter-spacing:1.8px;color:var(--muted);font-weight:600;margin:0 0 12px 2px}
+.p-sec:before{content:"";width:4px;height:13px;border-radius:2px;background:var(--jade)}
+.hero-row{display:grid;grid-template-columns:1.12fr 1.12fr 1.36fr;gap:12px}
+.sw{height:150px;border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;border:1px solid rgba(255,255,255,.07)}
+.sw .role{font-size:13px;letter-spacing:.6px;opacity:.82}
+.sw .nm{font-size:21px;font-weight:650;letter-spacing:.3px}
+.sw .hex{font-family:Consolas,"Cascadia Mono",monospace;font-size:14px;letter-spacing:.7px;opacity:.92;margin-top:4px}
+.sw .tags{display:flex;gap:6px;flex-wrap:wrap}
+.sw .tags span{font-size:12px;line-height:23px;padding:0 10px;border-radius:8px;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.10)}
+.sw.dark{color:#EDF4F0}
+.sw.light{color:#F1F5F2}
+.sw.jade{color:#052017;border-color:rgba(255,255,255,.20);background:linear-gradient(140deg,#72EDC1 0%,#4ADEA8 48%,#2BC58F 100%)}
+.sw.jade .tags span{background:rgba(5,32,23,.12);border-color:rgba(5,32,23,.16)}
+.mini-row{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;margin-top:12px}
+.mini{border-radius:17px;padding:13px 14px;display:flex;gap:11px;align-items:center;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.065)}
+.mini .chipc{width:38px;height:38px;border-radius:12px;flex:none;border:1px solid rgba(255,255,255,.10)}
+.mini .mt{font-size:14px;font-weight:600;color:#E5EDE8;line-height:20px;white-space:nowrap}
+.mini .mh{font-family:Consolas,"Cascadia Mono",monospace;font-size:11px;color:#94A89E;letter-spacing:.15px;line-height:17px;white-space:nowrap}
+.p-right{flex:1;min-width:0;display:flex;flex-direction:column;gap:14px}
+.card{background:rgba(20,29,26,.82);border:1px solid rgba(255,255,255,.07);border-radius:22px;padding:20px 22px}
+.card h3{font-size:14px;font-weight:650;letter-spacing:.4px;color:#EAF2ED;margin-bottom:13px;display:flex;align-items:center;gap:8px}
+.card h3 svg{width:17px;height:17px;color:var(--jade)}
+.cmp{display:flex;gap:11px;align-items:flex-start}
+.cmp+.cmp{margin-top:13px;padding-top:13px;border-top:1px solid rgba(255,255,255,.06)}
+.cmp .dots{display:flex;gap:4px;flex:none;padding-top:3px}
+.cmp .dots i{display:block;width:17px;height:34px;border-radius:6px}
+.cmp b{font-size:14px;color:#E9F1EC;font-weight:600;display:block;margin-bottom:3px}
+.cmp p{font-size:13px;line-height:21px;color:#9DB0A7}
+.cmp.new b{color:var(--jade-soft)}
+.rules{list-style:none}
+.rules li{display:flex;gap:10px;font-size:13.5px;line-height:22px;color:#BCCBC4;padding:5px 0}
+.rules li i{flex:none;width:20px;height:20px;border-radius:7px;background:rgba(74,222,168,.11);border:1px solid rgba(74,222,168,.22);color:var(--jade);font-style:normal;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.rules li em{font-style:normal;color:#ECF4EF;font-weight:600}
+.p-foot{position:absolute;left:64px;right:64px;bottom:30px;display:flex;justify-content:space-between;align-items:center;font-size:10.5px;color:var(--faint);letter-spacing:.5px}
+.p-foot .line{flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.09),transparent);margin:0 18px}
+
+/* ================= HOME SCREEN ================= */
+.home{background:
+  radial-gradient(680px 430px at 92% 0%,rgba(74,222,168,.10),transparent 72%),
+  radial-gradient(620px 400px at 0% 100%,rgba(125,183,232,.055),transparent 72%),
+  #0A0F0E;padding:38px 42px 38px}
+.home .h-top{display:flex;align-items:center;height:64px}
+.h-mark{width:62px;height:62px;border-radius:18px;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;color:var(--jade-ink);letter-spacing:-.3px;
+  background:linear-gradient(145deg,#78EDC3,#42D8A1 48%,#27B985);box-shadow:0 8px 22px rgba(47,201,143,.24),inset 0 1px 0 rgba(255,255,255,.4)}
+.h-title{margin-left:18px}
+.h-title h1{font-size:27px;line-height:34px;font-weight:700;letter-spacing:.5px;color:#F3F8F4}
+.h-title p{font-size:14px;line-height:22px;color:var(--muted);letter-spacing:.25px;margin-top:2px}
+.h-chips{margin-left:auto;display:flex;gap:12px}
+.h-chip{height:38px;display:flex;align-items:center;gap:8px;padding:0 15px;border-radius:13px;font-size:13px;font-weight:500;color:#A9EAD1;background:rgba(74,222,168,.085);border:1px solid rgba(74,222,168,.22)}
+.h-chip i{width:6px;height:6px;border-radius:50%;background:var(--jade);box-shadow:0 0 9px rgba(74,222,168,.8)}
+.h-chip.dim{color:#9CAEA6;background:rgba(255,255,255,.045);border-color:rgba(255,255,255,.075)}
+.h-chip.dim i{background:#7E9389;box-shadow:none}
+.h-grid{display:flex;gap:26px;margin-top:24px}
+.h-col-l{width:826px;flex:none}
+.h-col-r{flex:1;min-width:0}
+.h-card{border-radius:26px;background:linear-gradient(180deg,rgba(26,38,34,.94),rgba(17,26,23,.96));border:1px solid rgba(255,255,255,.07);box-shadow:0 14px 34px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.035);padding:24px 26px}
+.h-card .ct{display:flex;justify-content:space-between;align-items:center;font-size:15px;color:#A7B9B0;letter-spacing:.3px}
+.h-card .ct small{font-size:13px;color:var(--faint)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:10px;font-size:12px;font-weight:500;white-space:nowrap}
+.pill.neutral{color:#A7B8C4;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.075)}
+.pill.jade{color:#8CEBC7;background:rgba(74,222,168,.09);border:1px solid rgba(74,222,168,.24)}
+.h-res{display:flex;align-items:baseline;gap:10px;margin-top:12px;font-family:"Segoe UI",sans-serif;font-weight:650;font-size:60px;line-height:72px;letter-spacing:.5px;color:#F2F7F3}
+.h-res .x{font-size:30px;font-weight:400;color:#6F857A;margin:0 2px}
+.h-ratio{float:right;margin-top:6px;width:118px;height:74px;border-radius:13px;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;color:var(--jade);background:rgba(74,222,168,.06);border:1.5px dashed rgba(74,222,168,.42)}
+.h-meta{display:grid;grid-template-columns:repeat(4,1fr);margin-top:18px;padding-top:18px;border-top:1px solid rgba(255,255,255,.065)}
+.h-meta div{padding-left:16px;border-left:1px solid rgba(255,255,255,.065)}
+.h-meta div:first-child{padding-left:0;border-left:0}
+.h-meta small{display:block;font-size:13px;color:var(--faint);line-height:19px;letter-spacing:.2px}
+.h-meta b{display:block;font-size:16px;line-height:24px;font-weight:600;color:#E4EEE8;margin-top:2px;letter-spacing:.15px}
+.h-meta b.jade{color:var(--jade)}
+.h-ext{display:flex;align-items:center;gap:18px;margin-top:18px;padding-top:18px;border-top:1px solid rgba(255,255,255,.065)}
+.h-thumb{width:190px;height:108px;border-radius:13px;flex:none;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:5px;padding:9px;background:#0B1512;border:1px solid rgba(74,222,168,.38)}
+.h-thumb i{border-radius:5px;background:linear-gradient(145deg,rgba(74,222,168,.19),rgba(74,222,168,.07));border:1px solid rgba(74,222,168,.20)}
+.h-ext .et b{font-size:19px;font-weight:650;color:#EFF5F1;letter-spacing:.2px}
+.h-ext .et b small{font-size:12px;color:var(--faint);font-weight:400;margin-left:7px;letter-spacing:.3px}
+.h-ext .et p{font-size:14px;color:#94A89E;line-height:23px;margin-top:4px}
+.h-start{margin-top:18px;height:76px;border-radius:21px;display:flex;align-items:center;justify-content:center;gap:12px;color:var(--jade-ink);font-size:22px;font-weight:750;letter-spacing:.7px;
+  background:linear-gradient(135deg,#7AEFC6 0%,#4ADEA8 46%,#2BCB94 100%);box-shadow:0 14px 34px rgba(47,201,143,.22),inset 0 1px 0 rgba(255,255,255,.42)}
+.h-start svg{width:25px;height:25px;fill:currentColor;stroke:none}
+.h-settings{margin-top:22px}
+.seg-title{display:flex;justify-content:space-between;align-items:center;font-size:15px;color:#A7B9B0;letter-spacing:.3px}
+.seg-title small{font-size:13px;color:var(--faint)}
+.res-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:18px}
+.res{border-radius:20px;padding:18px 16px 16px;background:#121B18;border:1px solid rgba(255,255,255,.065);min-height:112px}
+.res.sel{background:linear-gradient(180deg,rgba(74,222,168,.12),rgba(20,30,26,.92));border:1.5px solid rgba(74,222,168,.60);box-shadow:0 8px 24px rgba(0,0,0,.16)}
+.res .rt{font-family:"Segoe UI",sans-serif;font-size:23px;font-weight:650;color:#EAF2ED;letter-spacing:.2px;white-space:nowrap}
+.res .rs{font-size:13px;color:var(--faint);margin-top:6px;white-space:nowrap}
+.res .tag{display:inline-block;margin-top:10px;height:23px;line-height:23px;padding:0 10px;border-radius:8px;font-size:11.5px;font-weight:700;color:var(--jade-ink);background:var(--jade)}
+.h-row{display:flex;align-items:center;height:68px;border-top:1px solid rgba(255,255,255,.06);margin-top:16px;padding-top:14px}
+.h-row:first-of-type{margin-top:0;border-top:0}
+.h-row .rt2 b{font-size:16px;font-weight:600;color:#E3EEE8;letter-spacing:.2px;display:block;line-height:24px}
+.h-row .rt2 small{font-size:13px;color:var(--faint);display:block;line-height:20px}
+.h-row .rv{margin-left:auto;font-size:16px;font-weight:600;color:#DDEBE3}
+.switch{margin-left:auto;width:54px;height:30px;border-radius:15px;background:linear-gradient(135deg,#3AD69E,#62E8B6);position:relative;box-shadow:inset 0 1px 2px rgba(0,0,0,.16)}
+.switch:after{content:"";position:absolute;right:4px;top:4px;width:22px;height:22px;border-radius:50%;background:#F4FBF7;box-shadow:0 2px 5px rgba(0,0,0,.22)}
+.h-guide{margin-top:22px}
+.steps{display:flex;flex-direction:column;gap:14px;margin-top:18px}
+.step{display:flex;gap:13px;align-items:flex-start}
+.step i{width:28px;height:28px;flex:none;border-radius:9px;background:rgba(74,222,168,.10);border:1px solid rgba(74,222,168,.25);display:flex;align-items:center;justify-content:center;color:var(--jade);font-style:normal;font-size:13px;font-weight:700}
+.step p{font-size:14.5px;line-height:24px;color:#B9CAC1;padding-top:2px}
+.step p em{font-style:normal;color:#E7F1EB;font-weight:600}
+.h-note{margin-top:18px;padding-top:15px;border-top:1px solid rgba(255,255,255,.06);font-size:12.5px;line-height:21px;color:var(--faint)}
+
+/* ================= v0.5 CAST：16:9 画面完整无遮挡，状态+控制全部在底部黑带 ================= */
+.cast .hud,.cast .dock{display:none}
+.cast .video{position:absolute;left:0;top:0;width:1600px;height:900px;bottom:auto;overflow:hidden}
+.cast .top-scrim,.cast .bottom-scrim{display:none}
+.deck{position:absolute;left:0;right:0;top:900px;height:102px;padding:8px 28px 0;color:var(--text);
+  background:
+    radial-gradient(460px 96px at 86px 0,rgba(74,222,168,.105),transparent 72%),
+    linear-gradient(180deg,#0D1714 0%,#0A100E 100%);
+  border-top:1px solid rgba(123,235,194,.24);
+  box-shadow:0 -12px 28px rgba(0,0,0,.20),inset 0 1px 0 rgba(255,255,255,.045)}
+.status{height:44px;display:flex;align-items:center}
+.status .brand{display:flex;align-items:center;gap:10px;flex:none}
+.status .brand-mark{width:34px;height:34px;border-radius:11px;display:flex;align-items:center;justify-content:center;color:var(--jade-ink);
+  background:linear-gradient(145deg,#78EDC3 0%,#42D8A1 46%,#27B985 100%);box-shadow:0 4px 12px rgba(47,201,143,.26),inset 0 1px 0 rgba(255,255,255,.38)}
+.status .brand-mark svg{width:20px;height:20px}
+.status .brand-title{font-size:16px;font-weight:700;letter-spacing:.35px;line-height:19px;color:#F4F8F5;white-space:nowrap}
+.status .brand-sub{font-size:10.5px;line-height:14px;color:#8FA69B;letter-spacing:.35px;white-space:nowrap}
+.status .vr{width:1px;height:30px;background:linear-gradient(180deg,transparent,rgba(255,255,255,.15) 22%,rgba(255,255,255,.15) 78%,transparent);margin:0 0 0 16px;flex:none}
+.status .metrics{display:flex;align-items:center;gap:24px;margin:0 auto;height:44px}
+.status .metric{display:flex;flex-direction:column;justify-content:center;height:44px;flex:none}
+.status .lab{font-size:11px;line-height:14px;color:#93A89F;letter-spacing:.55px;white-space:nowrap}
+.status .val{display:flex;align-items:baseline;gap:5px;line-height:24px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.status .val b{font-size:20px;font-weight:650;letter-spacing:.1px;color:#F3F7F4;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+.status .val small{font-size:11px;color:#93A89F;font-weight:500}
+.status .val b.jade{color:var(--jade);text-shadow:0 0 15px rgba(74,222,168,.22)}
+.status .val .steady{font-size:10.5px;color:#72E9BD;font-weight:500;margin-left:3px;display:flex;align-items:center;gap:4px}
+.status .val .steady i{width:5px;height:5px;border-radius:50%;background:var(--jade);box-shadow:0 0 6px rgba(74,222,168,.8)}
+.status .bar{height:3px;border-radius:2px;background:rgba(255,255,255,.11);margin-top:3px;overflow:hidden}
+.status .bar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,#27B985,#7BEBC2)}
+.st-out{width:176px}.st-fps{width:132px}.st-render{width:172px}.st-gpu{width:84px}.st-cpu{width:84px}
+.status .chip{margin-left:auto;display:flex;align-items:center;gap:6px;height:28px;padding:0 11px 0 9px;border-radius:10px;
+  font-size:11.5px;color:#CDDCD4;letter-spacing:.15px;white-space:nowrap;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.09)}
+.status .chip svg{width:15px;height:15px;color:#9FB5AB;stroke-width:1.9}
+
+.controls{height:40px;display:flex;align-items:center;margin-top:4px}
+.controls .nav{display:flex;align-items:center;gap:6px;flex:none}
+.controls .nav button,.controls .disconnect{appearance:none;font-family:inherit;cursor:pointer;border:0;outline:0}
+.controls .nav button{height:38px;padding:0 12px;border-radius:12px;display:flex;align-items:center;gap:6px;
+  color:#D2DED8;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.075)}
+.controls .nav button svg{width:18px;height:18px;stroke-width:1.75;color:#DDE9E3}
+.controls .nav button span{font-size:12.5px;line-height:16px;font-weight:500;letter-spacing:.25px}
+.controls .nav button.hot{color:#EDF5F0;background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.115)}
+.controls .nav button.hot svg{color:var(--jade-soft)}
+.controls .hint{display:flex;align-items:center;justify-content:center;gap:9px;flex:1;margin:0 14px;min-width:0}
+.controls .hint-icon{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--jade);background:rgba(74,222,168,.12);border:1px solid rgba(74,222,168,.28);flex:none}
+.controls .hint-icon svg{width:16px;height:16px}
+.controls .hint-text{display:flex;align-items:baseline;gap:10px;white-space:nowrap}
+.controls .hint-title{font-size:13.5px;line-height:18px;font-weight:600;color:#EDF4F0;letter-spacing:.15px}
+.controls .hint-title em{font-style:normal;color:var(--jade);font-weight:600}
+.controls .hint-sub{font-size:12.5px;line-height:18px;color:#8FA69B;letter-spacing:.05px}
+.controls .right{margin-left:auto;display:flex;align-items:center;gap:9px;flex:none}
+.controls .seg{height:38px;padding:3px;border-radius:13px;display:flex;align-items:center;gap:2px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.07)}
+.controls .seg .opt{height:32px;padding:0 11px;border-radius:10px;display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;letter-spacing:.15px;white-space:nowrap}
+.controls .seg .opt svg{width:17px;height:17px}
+.controls .seg .on{color:var(--jade-ink);background:linear-gradient(180deg,#73EDC1 0%,#42D8A1 100%);box-shadow:0 3px 10px rgba(47,201,143,.22),inset 0 1px 0 rgba(255,255,255,.32)}
+.controls .seg .off{color:#A8BAB0;font-weight:500}
+.controls .disconnect{height:38px;padding:0 14px;border-radius:12px;display:flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;letter-spacing:.25px;
+  color:#FF9B95;background:rgba(255,122,118,.11);border:1px solid rgba(255,122,118,.28)}
+.controls .disconnect svg{width:18px;height:18px;stroke-width:1.9}
+</style>
+</head>
+<body data-screen="cast">
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="i-cast" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3.2"/><path d="M10.4 9.2l4.4 2.8-4.4 2.8z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11.2L12 4l8.5 7.2v7.8a1.5 1.5 0 0 1-1.5 1.5h-4.6v-6.2h-4.8v6.2H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+<symbol id="i-recents" viewBox="0 0 24 24"><rect x="7.5" y="3.5" width="12" height="14" rx="2.4"/><path d="M16.5 19.5H6.5a2.5 2.5 0 0 1-2.5-2.5V7.5"/></symbol>
+<symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.4" height="6.4" rx="1.8"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.8"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.8"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.8"/></symbol>
+<symbol id="i-tap" viewBox="0 0 24 24"><path d="M9.2 11.4V6.2a1.9 1.9 0 0 1 3.8 0v4.4"/><path d="M13 10.6V9.3a1.8 1.8 0 0 1 3.6 0v2"/><path d="M16.6 11.3v-.8a1.8 1.8 0 0 1 3.6 0v4.7a5.4 5.4 0 0 1-5.4 5.4h-1.5a5 5 0 0 1-3.9-1.9l-3.4-4.2a1.7 1.7 0 0 1 2.5-2.3l1.8 1.6"/></symbol>
+<symbol id="i-touchpad" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M10.3 9.2l4.5 3.1-2.1.4-1 2.2z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.2v8.6"/><path d="M6.7 6.8a8 8 0 1 0 10.6 0"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.2 3v6c0 4.4-3 7.5-7.2 9-4.2-1.5-7.2-4.6-7.2-9V6z"/><path d="M8.8 12l2.2 2.2 4.3-4.4"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2l11 6.8-11 6.8z"/></symbol>
+</defs></svg>
+
+<!-- ============================ CAST ============================ -->
+<div class="artboard cast">
+  <div class="video">
+    <svg viewBox="0 102 1600 900" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#06141c"/><stop offset=".30" stop-color="#0e2a36"/>
+          <stop offset=".52" stop-color="#234956"/><stop offset=".65" stop-color="#a05f48"/>
+          <stop offset=".74" stop-color="#efaa68"/><stop offset=".805" stop-color="#b86845"/>
+          <stop offset=".86" stop-color="#3a2a2b"/><stop offset="1" stop-color="#071217"/>
+        </linearGradient>
+        <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+          <stop offset="0" stop-color="#fff4cf"/><stop offset=".28" stop-color="#ffd994"/>
+          <stop offset=".58" stop-color="#ffad67" stop-opacity=".86"/><stop offset="1" stop-color="#f08a50" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffc68a" stop-opacity="0"/><stop offset=".5" stop-color="#ffc68a" stop-opacity=".20"/><stop offset="1" stop-color="#ffc68a" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#c67b52" stop-opacity=".72"/><stop offset=".22" stop-color="#7d4c44" stop-opacity=".55"/><stop offset=".6" stop-color="#16303a"/><stop offset="1" stop-color="#08151b"/>
+        </linearGradient>
+        <linearGradient id="reflect" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffd596" stop-opacity=".86"/><stop offset="1" stop-color="#ff9a61" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="blur24"><feGaussianBlur stdDeviation="24"/></filter>
+        <filter id="blur8"><feGaussianBlur stdDeviation="8"/></filter>
+      </defs>
+      <rect width="1600" height="1002" fill="url(#sky)"/>
+      <!-- stars / mist -->
+      <circle cx="310" cy="150" r="1.4" fill="#c7e4e8" opacity=".55"/><circle cx="488" cy="92" r="1" fill="#c7e4e8" opacity=".4"/>
+      <circle cx="655" cy="185" r="1.2" fill="#c7e4e8" opacity=".35"/><circle cx="230" cy="235" r="1" fill="#c7e4e8" opacity=".35"/>
+      <!-- sun -->
+      <circle cx="1150" cy="642" r="285" fill="url(#sun)" opacity=".92"/>
+      <circle cx="1150" cy="656" r="92" fill="#ffe2a8" opacity=".94" filter="url(#blur8)"/>
+      <ellipse cx="820" cy="610" rx="720" ry="52" fill="url(#haze)" filter="url(#blur24)"/>
+      <!-- far ridges -->
+      <path d="M0 630 L120 560 L210 590 L330 505 L420 560 L520 520 L610 585 L760 535 L880 590 L1010 560 L1120 618 L1290 548 L1400 590 L1510 545 L1600 600 L1600 720 L0 720Z" fill="#19333d" opacity=".78"/>
+      <path d="M0 662 L150 602 L280 642 L430 590 L560 640 L700 610 L850 655 L1000 610 L1110 658 L1250 604 L1380 650 L1500 606 L1600 650 L1600 740 L0 740Z" fill="#10252e"/>
+      <!-- water -->
+      <rect x="0" y="702" width="1600" height="300" fill="url(#water)"/>
+      <ellipse cx="1150" cy="724" rx="108" ry="16" fill="#ffe0a6" opacity=".75" filter="url(#blur8)"/>
+      <rect x="1066" y="720" width="168" height="260" fill="url(#reflect)" opacity=".42" filter="url(#blur8)"/>
+      <!-- water ripples -->
+      <g fill="none" stroke="#ffd39a" stroke-linecap="round">
+        <path d="M1018 742 H1282" stroke-width="2.2" opacity=".52"/><path d="M1056 760 H1238" stroke-width="1.6" opacity=".40"/>
+        <path d="M1080 783 H1214" stroke-width="1.3" opacity=".32"/><path d="M1038 812 H1248" stroke-width="1.1" opacity=".20"/>
+        <path d="M1090 845 H1200" stroke-width="1" opacity=".14"/>
+      </g>
+      <g fill="none" stroke="#9dc4ce" stroke-linecap="round" opacity=".16">
+        <path d="M140 790 H510" stroke-width="1.2"/><path d="M220 826 H620" stroke-width="1"/><path d="M80 880 H420" stroke-width="1.4"/><path d="M900 900 H1080" stroke-width="1"/>
+      </g>
+      <!-- foreground silhouette -->
+      <path d="M0 1002 L0 820 C120 760 220 800 330 760 C420 730 470 790 560 810 C660 834 760 860 900 900 C1010 930 1100 890 1200 910 C1360 940 1480 890 1600 870 L1600 1002Z" fill="#071317" opacity=".96"/>
+      <path d="M0 1002 L0 930 C200 890 360 930 560 912 C760 892 940 960 1160 950 C1340 942 1480 928 1600 940 L1600 1002Z" fill="#040b0e"/>
+      <!-- reeds -->
+      <g stroke="#030a0c" fill="none" stroke-linecap="round">
+        <path d="M238 1002 C240 920 230 860 210 800" stroke-width="3"/><path d="M262 1002 C262 930 270 870 292 815" stroke-width="2.4"/>
+        <path d="M296 1002 C294 950 286 900 276 860" stroke-width="2"/><path d="M1420 1002 C1422 930 1434 880 1452 830" stroke-width="2.6"/><path d="M1452 1002 C1454 950 1442 900 1428 870" stroke-width="1.8"/>
+      </g>
+      <ellipse cx="240" cy="820" rx="26" ry="72" fill="#030a0c" transform="rotate(-12 240 820)"/><ellipse cx="1452" cy="840" rx="24" ry="66" fill="#030a0c" transform="rotate(11 1452 840)"/>
+    </svg>
+    <div class="vignette"></div>
+  </div>
+  <div class="top-scrim"></div>
+  <div class="bottom-scrim"></div>
+
+  <!-- v0.5：整块底部控制台完全位于 16:9 视频（0..900）之外，视频区域零遮挡 -->
+  <section class="deck">
+    <div class="status">
+      <div class="brand">
+        <div class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-cast"/></svg></div>
+        <div><div class="brand-title">扩展投送中</div><div class="brand-sub">Y700 · 有线扩展</div></div>
+      </div>
+      <div class="vr"></div>
+      <div class="metrics">
+        <div class="metric st-out"><div class="lab">输出</div><div class="val"><b>3840×2160</b><small>60Hz</small></div></div>
+        <div class="metric st-fps"><div class="lab">帧率</div><div class="val"><b class="jade">60.0</b><small>fps</small><span class="steady"><i></i>稳定</span></div></div>
+        <div class="metric st-render"><div class="lab">渲染负载</div><div class="val"><b>5.5</b><small>ms / 16.7ms</small></div><div class="bar"><i style="width:33%"></i></div></div>
+        <div class="metric st-gpu"><div class="lab">GPU</div><div class="val"><b>58</b><small>%</small></div><div class="bar"><i style="width:58%"></i></div></div>
+        <div class="metric st-cpu"><div class="lab">CPU</div><div class="val"><b>30</b><small>%</small></div><div class="bar"><i style="width:30%"></i></div></div>
+      </div>
+      <div class="chip"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg>主屏 3040×1904 · 未改动</div>
+    </div>
+    <div class="controls">
+      <div class="nav">
+        <button><svg viewBox="0 0 24 24"><use href="#i-back"/></svg><span>返回</span></button>
+        <button><svg viewBox="0 0 24 24"><use href="#i-home"/></svg><span>主页</span></button>
+        <button><svg viewBox="0 0 24 24"><use href="#i-recents"/></svg><span>多任务</span></button>
+        <button><svg viewBox="0 0 24 24"><use href="#i-apps"/></svg><span>应用</span></button>
+      </div>
+      <div class="hint">
+        <div class="hint-icon"><svg viewBox="0 0 24 24"><use href="#i-tap"/></svg></div>
+        <div class="hint-text"><div class="hint-title"><em>直接触控</em> · 已连接</div><div class="hint-sub">在预览画面上点按、滑动或双指缩放，直接操作外接 App</div></div>
+      </div>
+      <div class="right">
+        <div class="seg">
+          <div class="opt on"><svg viewBox="0 0 24 24"><use href="#i-tap"/></svg>直接触控</div>
+          <div class="opt off"><svg viewBox="0 0 24 24"><use href="#i-touchpad"/></svg>触控板</div>
+        </div>
+        <button class="disconnect"><svg viewBox="0 0 24 24"><use href="#i-power"/></svg><span>断开</span></button>
+      </div>
+    </div>
+  </section>
+
+  <header class="hud">
+    <div class="brand">
+      <div class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-cast"/></svg></div>
+      <div><div class="brand-title">扩展投送中</div><div class="brand-sub">Y700 · 有线扩展</div></div>
+    </div>
+    <div class="vr"></div>
+    <div class="metric m-out"><div class="lab">输出</div><div class="val"><b>3840×2160</b></div><div class="sub">4K UHD · 60Hz</div></div>
+    <div class="metric m-fps"><div class="lab">帧率</div><div class="val"><b class="jade">60.0</b><small>fps</small></div><div class="sub jade"><span class="dot"></span>帧间隔稳定</div></div>
+    <div class="metric m-render"><div class="lab">渲染负载</div><div class="val"><b>5.5</b><small>ms / 16.7ms</small></div><div class="bar"><i style="width:33%"></i></div></div>
+    <div class="metric m-gpu"><div class="lab">GPU</div><div class="val"><b>22</b><small>%</small></div><div class="bar"><i style="width:22%"></i></div></div>
+    <div class="metric m-cpu"><div class="lab">CPU</div><div class="val"><b>18</b><small>%</small></div><div class="bar"><i style="width:18%"></i></div></div>
+    <div class="chip"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg>主屏 3040×1904 · 未改动</div>
+  </header>
+
+  <footer class="dock">
+    <div class="nav">
+      <button><svg viewBox="0 0 24 24"><use href="#i-back"/></svg><span>返回</span></button>
+      <button class="hot"><svg viewBox="0 0 24 24"><use href="#i-home"/></svg><span>主页</span></button>
+      <button><svg viewBox="0 0 24 24"><use href="#i-recents"/></svg><span>多任务</span></button>
+      <button><svg viewBox="0 0 24 24"><use href="#i-apps"/></svg><span>应用</span></button>
+    </div>
+    <div class="hint">
+      <div class="hint-icon"><svg viewBox="0 0 24 24"><use href="#i-tap"/></svg></div>
+      <div><div class="hint-title"><em>直接触控</em> · 已连接</div><div class="hint-sub">在预览画面上点按、滑动或双指缩放，直接操作外接 App</div></div>
+    </div>
+    <div class="right">
+      <div class="seg">
+        <div class="opt on"><svg viewBox="0 0 24 24"><use href="#i-tap"/></svg>直接触控</div>
+        <div class="opt off"><svg viewBox="0 0 24 24"><use href="#i-touchpad"/></svg>触控板</div>
+      </div>
+      <button class="disconnect"><svg viewBox="0 0 24 24"><use href="#i-power"/></svg><span>断开</span></button>
+    </div>
+  </footer>
+</div>
+
+<!-- ============================ PALETTE ============================ -->
+<div class="artboard palette">
+  <div class="p-head">
+    <div>
+      <div class="p-kicker">Y700 EXTEND CAST · UI PROPOSAL v0.4</div>
+      <h1>石墨墨绿<span>配色与语义</span></h1>
+      <p>保留绿色的识别度，但从高饱和荧光黄绿转向更克制的青玉绿；让绿色只代表「主操作 / 在线 / 选中」，整体更像一台安静的影音控制台。</p>
+    </div>
+    <div class="p-ver">COLOR SYSTEM<br>2026 · 12 · 21</div>
+  </div>
+  <div class="p-body">
+    <div class="p-left">
+      <div class="p-sec">大面积底色与主色</div>
+      <div class="hero-row">
+        <div class="sw dark" style="background:#0A0F0E">
+          <div class="role">页面底色</div><div><div class="nm">玄墨</div><div class="hex">#0A0F0E</div></div>
+          <div class="tags"><span>背景</span><span>投送遮罩基底</span></div>
+        </div>
+        <div class="sw light" style="background:#141D1A">
+          <div class="role">卡片 / 浮层面板</div><div><div class="nm">石墨绿</div><div class="hex">#141D1A</div></div>
+          <div class="tags"><span>卡片</span><span>HUD</span><span>Dock</span></div>
+        </div>
+        <div class="sw jade">
+          <div class="role">主操作 / 在线 / 选中</div><div><div class="nm">青玉绿</div><div class="hex">#4ADEA8</div></div>
+          <div class="tags"><span>开始投送</span><span>选中态</span><span>正常指标</span></div>
+        </div>
+      </div>
+      <div style="height:26px"></div>
+      <div class="p-sec">文字与中性层级</div>
+      <div class="mini-row">
+        <div class="mini"><div class="chipc" style="background:#F1F5F2"></div><div><div class="mt">暖白</div><div class="mh">#F1F5F2 · 主文字</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#83958D"></div><div><div class="mt">雾灰</div><div class="mh">#83958D · 次要文字</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#26342F"></div><div><div class="mt">松石灰</div><div class="mh">#26342F · 描边</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#141D1A"></div><div><div class="mt">石墨绿</div><div class="mh">#141D1A · 面板</div></div></div>
+      </div>
+      <div style="height:24px"></div>
+      <div class="p-sec">语义色 · 只在需要时出现</div>
+      <div class="mini-row">
+        <div class="mini"><div class="chipc" style="background:linear-gradient(135deg,#62E8B6,#2FC98F)"></div><div><div class="mt">青玉深</div><div class="mh">#2FC98F · 按压/渐变</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#7DB7E8"></div><div><div class="mt">雾蓝</div><div class="mh">#7DB7E8 · 信息</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#F2B866"></div><div><div class="mt">琥珀</div><div class="mh">#F2B866 · 提醒</div></div></div>
+        <div class="mini"><div class="chipc" style="background:#FF7A76"></div><div><div class="mt">珊瑚</div><div class="mh">#FF7A76 · 断开/危险</div></div></div>
+      </div>
+      <div style="height:24px"></div>
+      <div class="p-sec">渐变与状态</div>
+      <div style="display:flex;gap:12px">
+        <div style="flex:1;height:74px;border-radius:18px;background:linear-gradient(135deg,#7AEFC6 0%,#4ADEA8 46%,#2BCB94 100%);display:flex;align-items:center;justify-content:center;color:#052017;font-size:17px;font-weight:750;letter-spacing:.5px">主按钮 · 青玉渐变 + 深墨字</div>
+        <div style="width:170px;height:74px;border-radius:18px;background:rgba(74,222,168,.10);border:1px solid rgba(74,222,168,.30);display:flex;align-items:center;justify-content:center;color:#8CEBC7;font-size:14px;font-weight:600">选中 / 在线</div>
+        <div style="width:170px;height:74px;border-radius:18px;background:rgba(255,122,118,.10);border:1px solid rgba(255,122,118,.27);display:flex;align-items:center;justify-content:center;color:#FF918B;font-size:14px;font-weight:600">断开 / 危险</div>
+      </div>
+    </div>
+    <div class="p-right">
+      <div class="card">
+        <h3><svg viewBox="0 0 24 24"><use href="#i-spark"/></svg>为什么旧配色显得不搭</h3>
+        <div class="cmp">
+          <div class="dots"><i style="background:#C9F43F"></i><i style="background:#07090C;border:1px solid #26303b"></i></div>
+          <div><b>旧：荧光黄绿 + 冷蓝黑</b><p>#C9F43F 饱和度和亮度都很高，偏黄、带“荧光笔 / 电竞”感；压在偏蓝的近黑底上冷暖对撞。按钮、描边、徽章、开关、数字全是绿，强调过多反而没有重点。</p></div>
+        </div>
+        <div class="cmp new">
+          <div class="dots"><i style="background:#4ADEA8"></i><i style="background:#0A0F0E;border:1px solid #26342f"></i></div>
+          <div><b>新：青玉绿 + 带绿灰的石墨底</b><p>色相从约 75° 的黄绿移到约 158° 的青绿，饱和度更低；底色从冷蓝黑换成略偏绿灰的石墨色，同色系更安静，也更能衬托视频画面。</p></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg>落地规则</h3>
+        <ul class="rules">
+          <li><i>1</i><span><em>大面积只留玄墨 / 石墨绿</em>，不用绿色铺底；绿色只做信号，不做背景。</span></li>
+          <li><i>2</i><span><em>主按钮</em>用青玉渐变 #7AEFC6 → #2BCB94，文字用深墨 #052017；不再用刺眼黄绿渐变。</span></li>
+          <li><i>3</i><span><em>选中 / 在线</em>用青玉绿文字 + 10% 透明底 + 30% 描边；未选中控件回到中性灰白。</span></li>
+          <li><i>4</i><span><em>负载颜色有语义</em>：&lt;70% 青玉绿，70–90% 琥珀，&gt;90% 珊瑚；危险操作只用珊瑚红。</span></li>
+          <li><i>5</i><span><em>信息层级</em>：主文字暖白 #F1F5F2，次文字雾灰 #83958D，说明文字用更暗的灰绿，不再用亮绿写长说明。</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="p-foot"><span>Y700 EXTEND CAST · PREVIEW v0.4</span><span class="line"></span><span>预览稿 · 尚未应用到 APK</span></div>
+</div>
+
+<!-- ============================ HOME ============================ -->
+<div class="artboard home">
+  <div class="h-top">
+    <div class="h-mark">16:9</div>
+    <div class="h-title"><h1>扩展投送</h1><p>拯救者 Y700 四代 · TB322FC · 有线扩展 DP Alt</p></div>
+    <div class="h-chips"><div class="h-chip"><i></i>外接已连接</div><div class="h-chip"><i></i>Root 已连接</div></div>
+  </div>
+  <div class="h-grid">
+    <div class="h-col-l">
+      <div class="h-card">
+        <div class="ct"><span>当前主屏</span><span class="pill neutral">16:10 原生 · 不修改</span></div>
+        <div style="display:flex;align-items:flex-start"><div class="h-res">3040<span class="x">×</span>1904</div><div class="h-ratio" style="margin-left:auto">16:10</div></div>
+        <div class="h-meta">
+          <div><small>逻辑密度</small><b>440 dpi</b></div>
+          <div><small>主屏参数</small><b class="jade">零改动</b></div>
+          <div><small>触控设备</small><b>NVT · 正常</b></div>
+          <div><small>投送时平板</small><b>预览 + 触控</b></div>
+        </div>
+        <div class="h-ext">
+          <div class="h-thumb"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="et"><b>HDMI 屏幕<small>Display 113 · 16:9</small></b><p>3840 × 2160 · 60Hz · 已就绪<br>小米电视 · 外接扩展模式</p></div>
+        </div>
+      </div>
+      <div class="h-start"><svg viewBox="0 0 24 24"><use href="#i-play"/></svg>开始扩展投送</div>
+    </div>
+    <div class="h-col-r">
+      <div class="h-card">
+        <div class="seg-title"><span>投送设置</span><small>无需改主屏</small></div>
+        <div class="res-row">
+          <div class="res"><div class="rt">2560 × 1440</div><div class="rs">最清晰 · 1280×720dp</div><span class="tag">推荐</span></div>
+          <div class="res"><div class="rt">1920 × 1080</div><div class="rs">更省电 · 1280×720dp</div></div>
+          <div class="res sel"><div class="rt">3840 × 2160</div><div class="rs">4K · 1280×720dp</div><span class="tag">已选</span></div>
+        </div>
+        <div class="h-row" style="margin-top:18px"><div class="rt2"><b>逻辑密度</b><small>按 16:9 标准换算，App 正常排版</small></div><div class="rv">480 dpi</div></div>
+        <div class="h-row"><div class="rt2"><b>输入方式</b><small>在平板预览上直接点，也可切触控板</small></div><div class="rv">直接触控</div></div>
+        <div class="h-row"><div class="rt2"><b>投送时屏幕常亮</b><small>锁屏 / 息屏自动退出投送</small></div><div class="switch"></div></div>
+      </div>
+      <div class="h-card h-guide">
+        <div class="ct"><span>投送时会发生什么</span><small>3 步</small></div>
+        <div class="steps">
+          <div class="step"><i>1</i><p><em>外接显示器：</em>16:9 原生排版，满屏、不变形、不裁切。</p></div>
+          <div class="step"><i>2</i><p><em>平板：</em>全屏显示外接画面预览，直接点 / 滑就是操作外接；文字输入直接用系统输入法。</p></div>
+          <div class="step"><i>3</i><p><em>断开 / 拔线 / 锁屏：</em>立即退出，平板回到原样，无任何残留。</p></div>
+        </div>
+        <div class="h-note">全程不执行 wm size / wm density；只做受信任虚拟屏满屏投送，主屏参数零改动。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const screen = new URLSearchParams(location.search).get('screen') || 'cast';
+  document.body.dataset.screen = screen;
+</script>
+</body>
+</html>
