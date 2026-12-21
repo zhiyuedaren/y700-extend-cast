@@ -74,7 +74,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     static final long CAST_IDLE_SLEEP_MS = 120_000L;
     PowerManager.WakeLock castWakeLock;
     boolean screenIsOff = false;
-    boolean softScreenOff = false; // 本 App 的“立即息屏/空闲息屏”：只写面板背光0，系统保持 Awake，触屏只负责恢复背光
+    boolean softScreenOff = false; // 本 App 黑屏挂机：全屏纯黑遮罩 + 窗口亮度0；系统保持 Awake，VD/电视/解码继续
+    View blackoutView;
+    float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
 
     long touchDownTime = 0;
@@ -244,6 +246,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         buildCastView();
         root.addView(castRoot, new FrameLayout.LayoutParams(-1, -1));
         castRoot.setVisibility(View.GONE);
+        // 应用层黑屏挂机遮罩：覆盖整个平板画面但不改变系统休眠/虚拟屏/电视输出；触摸由 dispatchTouchEvent 第一下唤醒。
+        blackoutView = new View(this);
+        blackoutView.setBackgroundColor(Color.BLACK);
+        blackoutView.setVisibility(View.GONE);
+        blackoutView.setClickable(false);
+        blackoutView.setFocusable(false);
+        root.addView(blackoutView, new FrameLayout.LayoutParams(-1, -1));
 
         setContentView(root);
         applyKeepScreenOn();
@@ -467,23 +476,43 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void sleepHostNow(boolean manual) {
         if (!casting || screenIsOff) return;
         h.removeCallbacks(castScreenIdle);
-        // 不发送 KEYCODE_SLEEP：那会让系统 Dozing，虚拟屏停止请求显示，MPV/GL 全体暂停。
-        // 改为只把平板面板背光写0；系统保持 Awake，虚拟屏/解码/GL 预览/电视输出全部继续，触控硬件仍可收到第一次唤醒触摸。
+        // 不用 KEYCODE_SLEEP（系统 Dozing 会停 VD 出帧），也不用厂商 HangUp（会接管硬件电源键并干扰外接电视）。
+        // 纯应用层：全屏纯黑遮罩 + 仅本窗口 brightness=0；系统 Awake，VD/解码/GL 预览/电视输出/触控硬件全部正常。
         screenIsOff = true;
         softScreenOff = true;
-        log("request panel backlight OFF (" + (manual ? "button" : "idle timeout") + "); casting/decoding keep running");
-        // 背光熄灭期间跳过不可见的平板预览提交，省 GPU/带宽；系统仍 Awake，虚拟屏消费与电视输出继续。
-        if (mirror != null) mirror.setHostScreenOn(false);
-        Bridge.send("bl_off");
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            savedWindowBrightness = lp.screenBrightness;
+            lp.screenBrightness = 0f;
+            getWindow().setAttributes(lp);
+        } catch (Throwable t) {
+            log("blackout set brightness fail " + t);
+        }
+        if (blackoutView != null) blackoutView.setVisibility(View.VISIBLE);
+        // Preview SurfaceView 是独立合成层，会穿透普通 View 遮罩；黑屏时同时隐藏它，电视输出仍由 Mirror 的 TV EGLSurface 持续绘制。
+        if (previewSv != null) previewSv.setVisibility(View.INVISIBLE);
+        log("app blackout ON (" + (manual ? "button" : "idle timeout") + "); system/VD/TV/decoder untouched");
+    }
+
+    void restoreWindowBrightness() {
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = savedWindowBrightness;
+            getWindow().setAttributes(lp);
+        } catch (Throwable t) {
+            log("blackout restore brightness fail " + t);
+        }
+        savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     }
 
     void wakeFromSoftScreenOff() {
         if (!softScreenOff) return;
         softScreenOff = false;
         screenIsOff = false;
-        if (mirror != null) mirror.setHostScreenOn(true);
-        Bridge.send("bl_on");
-        log("touch on dark panel -> restore backlight; casting unchanged");
+        if (blackoutView != null) blackoutView.setVisibility(View.GONE);
+        if (previewSv != null) previewSv.setVisibility(View.VISIBLE);
+        restoreWindowBrightness();
+        log("touch on blackout -> hide overlay + restore preview/window brightness; casting unchanged");
         resetCastIdleTimer();
         updateChrome();
     }
@@ -491,10 +520,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void restorePanelIfSoftOff(String why) {
         if (!softScreenOff) return;
         softScreenOff = false;
-        if (mirror != null) mirror.setHostScreenOn(true);
-        Bridge.send("bl_on");
-        log("restore panel backlight (" + why + ")");
         screenIsOff = false;
+        if (blackoutView != null) blackoutView.setVisibility(View.GONE);
+        if (previewSv != null) previewSv.setVisibility(View.VISIBLE);
+        restoreWindowBrightness();
+        log("restore from app blackout (" + why + ")");
     }
 
     @Override
