@@ -477,8 +477,9 @@ public class HomeView extends View {
         TextPaint btn = U.text(17.5f, yes ? 0xFF8FA69A : 0xFFEAF2EE, U.BOLD);
         btn.setTextAlign(Paint.Align.CENTER);
         c.drawText("否，继续留存", rExitNo.centerX(), rExitNo.centerY() + 6, btn);
-        c.drawText("是，彻底关闭", rExitYes.centerX(), rExitYes.centerY() + 6, U.text(17.5f, 0xFFFFF3F1, U.BOLD));
-        btn.setTextAlign(Paint.Align.CENTER);
+        TextPaint yesBtn = U.text(17.5f, 0xFFFFF3F1, U.BOLD);
+        yesBtn.setTextAlign(Paint.Align.CENTER);
+        c.drawText("是，彻底关闭", rExitYes.centerX(), rExitYes.centerY() + 6, yesBtn);
 
         RectF r = yes ? rExitYes : rExitNo;
         float e = okHeld ? 3f : 5f;
