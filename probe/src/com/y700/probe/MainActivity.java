@@ -1,0 +1,1077 @@
+package com.y700.probe;
+
+import android.app.Activity;
+import android.app.Presentation;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+import java.util.Locale;
+
+/**
+ * Y700 16:9 扩展投送 —— 正式版主界面：
+ *  - 主界面（HomeView）：外接状态 / 分辨率选择 / 开始 / 兼容镜像
+ *  - 投送中：16:9 虚拟屏 GL 同帧输出到电视与平板预览 + 多指触控回传 + 控制条 + 内置键盘 + 应用面板
+ *  - 兼容镜像兜底（wm size）15 秒自动回滚
+ */
+public class MainActivity extends Activity implements Mirror.Listener, DisplayManager.DisplayListener {
+    static final String TAG = "Y700Probe";
+    static final String PREFS = "y700";
+
+    Handler h = new Handler(Looper.getMainLooper());
+    DisplayManager dm;
+    SharedPreferences prefs;
+
+    FrameLayout root, castRoot;
+    HomeView home;
+    SurfaceView previewSv;
+    CursorView cursorView;
+    CastChrome chrome;
+    KbdView kbd;
+    AppPanel panel;
+
+    Mirror mirror;
+    TvPresentation tvPres;
+    boolean casting = false;
+    boolean previewReady = false;
+    boolean tvReady = false;
+    Surface tvSurface;
+    int tvW = 0, tvH = 0;
+    int vdId = -1;
+
+    int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
+    int inputMode = 0;     // 0: 直接触控, 1: 触控板
+    boolean keepAwake = true;
+
+    long touchDownTime = 0;
+
+    // 触控板状态
+    float curX = 0, curY = 0;
+    boolean curInit = false;
+    float tpLastAvgX = 0, tpLastAvgY = 0;
+    float tpStartX = 0, tpStartY = 0;
+    boolean tpMoved = false, tpMulti = false;
+    long tpDownTime = 0, tpLastMouse = 0, tpLastScroll = 0;
+
+    final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && casting) {
+                log("screen off -> stop casting");
+                stopCasting("已息屏，投送已结束");
+            }
+        }
+    };
+    boolean receiverRegistered = false;
+
+    // ---------------- 防垃圾帧心跳 ----------------
+    // 外接屏接入且首页完全静止时，内屏会被 DPU 周期性打出一帧垃圾帧（右侧 1/3 闪矩阵），
+    // 持续让 View 提交无效小区域即可避免。仅在「插着外接屏 && 未投送 && 首页可见」时运行。
+    boolean beatOn = false;
+    final Runnable beat = new Runnable() {
+        @Override
+        public void run() {
+            home.invalidate(0, 0, 3, 3);
+            h.postDelayed(this, 16);
+        }
+    };
+
+    void setBeat(boolean on) {
+        if (on == beatOn) return;
+        beatOn = on;
+        h.removeCallbacks(beat);
+        if (on) h.post(beat);
+        log("heartbeat " + on);
+    }
+
+    void refreshBeat() {
+        setBeat(!casting && !isFinishing() && findExternal() != null);
+    }
+
+    void reserveChromeSpace() {
+        if (chrome == null || previewSv == null || castRoot == null) return;
+        int h = castRoot.getHeight();
+        if (h <= 0) return;
+        int barTop = chrome.barTopPx();
+        int margin = Math.max(0, h - barTop);
+        ViewGroup.LayoutParams raw = previewSv.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        if (lp.bottomMargin != margin) {
+            lp.bottomMargin = margin;
+            previewSv.setLayoutParams(lp);
+        }
+    }
+
+    // ---------------- 闪屏对照实验（adb 可远程切换） ----------------
+    // am broadcast -a com.y700.probe.DEBUG --ei mode N
+    // 0=基线 1=0.9 秒心跳 2=60fps 心跳 3=显示系统栏 4=窗口不透明
+    int dbgMode = -1;
+    final Runnable dbgBeat = new Runnable() {
+        @Override
+        public void run() {
+            if (dbgMode == 1) {
+                home.invalidate(0, 0, 3, 3);
+                h.postDelayed(this, 900);
+            } else if (dbgMode == 2) {
+                home.invalidate(0, 0, 3, 3);
+                h.postDelayed(this, 16);
+            }
+        }
+    };
+    final BroadcastReceiver dbgReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent.hasExtra("tprof")) {
+                int tp = intent.getIntExtra("tprof", 0);
+                Bridge.send("tprof " + tp);
+                log("touch profile -> " + tp);
+            }
+            if (intent.hasExtra("coalesce")) {
+                coalesceMove = intent.getIntExtra("coalesce", 1) != 0;
+                log("coalesce -> " + coalesceMove);
+            }
+            int m = intent.getIntExtra("mode", -1);
+            if (m >= 0) {
+                log("dbg mode " + m);
+                dbgSet(m);
+            }
+        }
+    };
+
+    void dbgSet(int m) {
+        h.removeCallbacks(dbgBeat);
+        dbgMode = m;
+        if (m == 1 || m == 2) {
+            setBeat(false);
+            h.post(dbgBeat);
+        } else {
+            refreshBeat();
+        }
+        if (m == 3) {
+            try {
+                WindowInsetsController c = getWindow().getDecorView().getWindowInsetsController();
+                if (c != null) c.show(WindowInsets.Type.systemBars());
+            } catch (Throwable ignored) {
+            }
+        } else {
+            hideSystemBars();
+        }
+        if (m == 4) {
+            try {
+                getWindow().setFormat(android.graphics.PixelFormat.OPAQUE);
+            } catch (Throwable ignored) {
+            }
+        }
+        toast("实验模式 " + m);
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                getWindow().setDecorFitsSystemWindows(false);
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+            } catch (Throwable ignored) {
+            }
+        }
+        dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            java.lang.reflect.Method g = sm.getDeclaredMethod("getService", String.class);
+            g.setAccessible(true);
+            Object ib = g.invoke(null, "y700vd");
+            log("svc getService y700vd=" + ib);
+        } catch (Throwable t) {
+            log("svc getService err " + t);
+        }
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        resolutionIdx = prefs.getInt("res", 0);
+        inputMode = prefs.getInt("input", 0);
+        keepAwake = prefs.getBoolean("keep_awake", true);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(U.PAGE);
+        home = new HomeView(this);
+        home.setListener(homeListener);
+        root.addView(home, new FrameLayout.LayoutParams(-1, -1));
+
+        buildCastView();
+        root.addView(castRoot, new FrameLayout.LayoutParams(-1, -1));
+        castRoot.setVisibility(View.GONE);
+
+        setContentView(root);
+        applyKeepScreenOn();
+        hideSystemBars();
+
+        dm.registerDisplayListener(this, h);
+        registerScreenReceiver();
+        try {
+            IntentFilter df = new IntentFilter("com.y700.probe.DEBUG");
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(dbgReceiver, df, Context.RECEIVER_EXPORTED);
+            else registerReceiver(dbgReceiver, df);
+        } catch (Throwable t) {
+            log("dbg receiver fail " + t);
+        }
+        Bridge.connect(getApplicationContext());
+        refreshHome();
+        log("MainActivity created");
+
+        if (getIntent() != null && getIntent().getBooleanExtra("auto", false)) {
+            h.postDelayed(this::startCasting, 500);
+        }
+    }
+
+    void registerScreenReceiver() {
+        try {
+            IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOffReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(screenOffReceiver, f);
+            receiverRegistered = true;
+        } catch (Throwable t) {
+            log("registerReceiver fail " + t);
+        }
+    }
+
+    void buildCastView() {
+        castRoot = new FrameLayout(this);
+        castRoot.setBackgroundColor(Color.BLACK);
+
+        previewSv = new SurfaceView(this);
+        castRoot.addView(previewSv, new FrameLayout.LayoutParams(-1, -1));
+        // 预览只用低分辨率缓冲，交给合成器放大到屏幕：GPU 每帧少画约 4.5MP，
+        // 给我们自己的浮层（应用面板/键盘）让出算力，界面响应立刻变快。
+        try {
+            previewSv.getHolder().setFixedSize(1600, 912);
+        } catch (Throwable ignored) {
+        }
+        previewSv.setOnTouchListener(this::onPreviewTouch);
+        previewSv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                log("preview surface created " + holder.getSurfaceFrame().width() + "x" + holder.getSurfaceFrame().height());
+                previewReady = true;
+                maybeStartMirror();
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                if (mirror != null && casting)
+                    mirror.setPreviewSurface(holder.getSurface(), width, height);
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                log("preview surface destroyed");
+                previewReady = false;
+                if (mirror != null) mirror.setPreviewSurface(null, 0, 0);
+            }
+        });
+
+        cursorView = new CursorView(this);
+        cursorView.setVisibility(View.GONE);
+        castRoot.addView(cursorView, new FrameLayout.LayoutParams(-1, -1));
+        cursorView.setClickable(false);
+        cursorView.setFocusable(false);
+
+        chrome = new CastChrome(this);
+        chrome.setListener(chromeListener);
+        castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
+        // 预览区避开底部控制条：把投送窗口完整留在控制条上方，按钮才不会被遮住
+        castRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> reserveChromeSpace());
+
+        kbd = new KbdView(this);
+        kbd.setListener(() -> toggleKeyboard(false));
+        kbd.setVisibility(View.GONE);
+        FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(-1, (int) (285 * getResources().getDisplayMetrics().density));
+        klp.gravity = Gravity.BOTTOM;
+        castRoot.addView(kbd, klp);
+
+        panel = new AppPanel(this);
+        panel.setListener(panelListener);
+        panel.setVisibility(View.GONE);
+        castRoot.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    // ---------------- 主界面 ----------------
+    final HomeView.Listener homeListener = new HomeView.Listener() {
+        @Override
+        public void onStart() {
+            startCasting();
+        }
+
+        @Override
+        public void onResolution(int idx) {
+            resolutionIdx = idx;
+            prefs.edit().putInt("res", idx).apply();
+            refreshHome();
+        }
+
+        @Override
+        public void onInputMode() {
+            inputMode = inputMode == 0 ? 1 : 0;
+            prefs.edit().putInt("input", inputMode).apply();
+            refreshHome();
+        }
+
+        @Override
+        public void onKeepAwake() {
+            keepAwake = !keepAwake;
+            prefs.edit().putBoolean("keep_awake", keepAwake).apply();
+            applyKeepScreenOn();
+            refreshHome();
+        }
+    };
+
+    void applyKeepScreenOn() {
+        if (keepAwake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    void refreshHome() {
+        Display ext = findExternal();
+        Display d0 = getWindowManager().getDefaultDisplay();
+        DisplayMetrics m0 = new DisplayMetrics();
+        d0.getRealMetrics(m0);
+        String mainRes = m0.widthPixels + " × " + m0.heightPixels;
+        String mainDpi = m0.densityDpi + " dpi";
+        String extTitle = "外接显示器", extId = "", extLine1 = "";
+        if (ext != null) {
+            DisplayMetrics me = new DisplayMetrics();
+            ext.getRealMetrics(me);
+            float hz = 60f;
+            try {
+                if (ext.getMode() != null) hz = ext.getMode().getRefreshRate();
+            } catch (Throwable ignored) {
+            }
+            extTitle = ext.getName() + " · 16:9";
+            extId = "Display " + ext.getDisplayId();
+            extLine1 = me.widthPixels + " × " + me.heightPixels + " · " + Math.round(hz) + "Hz · 已就绪";
+        }
+        home.update(resolutionIdx, inputMode, keepAwake, ext != null, Bridge.isConnected(),
+                mainRes, mainDpi, extTitle, extId, extLine1);
+    }
+
+    final Runnable homeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!casting) refreshHome();
+            h.postDelayed(this, 1500);
+        }
+    };
+
+    // ---------------- 投送 ----------------
+    void startCasting() {
+        if (casting) return;
+        Display ext = findExternal(); // 不再强制要求外接屏：无线缆时进入"仅预览"模式
+        Bridge.connect(getApplicationContext());
+        // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
+        Bridge.send("need_binder");
+        casting = true;
+        previewReady = false;
+        tvReady = false;
+        tvSurface = null;
+        vdId = -1;
+        kbd.setVisibility(View.GONE);
+        panel.setVisibility(View.GONE);
+        cursorView.clear();
+        chrome.setState(false, inputMode == 1, "正在准备虚拟屏…", "平板主屏未改动");
+        home.setVisibility(View.GONE);
+        castRoot.setVisibility(View.VISIBLE);
+        hideSystemBars();
+        setBeat(false); // 投送中本来就持续渲染
+        panel.prepare(); // 预热应用列表，第一次点"应用"立刻出
+        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " input=" + inputMode);
+        if (ext != null) {
+            try {
+                Context ctx = createDisplayContext(ext);
+                tvPres = new TvPresentation(ctx, ext);
+                tvPres.show();
+                log("Presentation.show ok");
+            } catch (Throwable t) {
+                Log.e(TAG, "Presentation fail", t);
+                toast("无法在外接屏显示：" + t.getMessage());
+                stopCasting(null);
+                return;
+            }
+        } else {
+            log("startCasting: no external display -> preview-only mode (virtual display + tablet preview + touch inject)");
+        }
+        h.removeCallbacks(castTick);
+        h.postDelayed(castTick, 1000);
+        if (previewSv.getHolder().getSurface() != null && previewSv.getHolder().getSurface().isValid()) {
+            previewReady = true;
+            maybeStartMirror();
+        }
+    }
+
+    void maybeStartMirror() {
+        if (!casting || mirror != null || !previewReady) return;
+        int w = resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560);
+        int h = resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440);
+        int dpi = resolutionIdx == 2 ? 480 : (resolutionIdx == 1 ? 240 : 320);
+        mirror = new Mirror(dm, this, w, h, dpi);
+        mirror.start();
+        if (tvSurface != null && tvReady) mirror.setTvSurface(tvSurface, tvW, tvH);
+        SurfaceHolder ph = previewSv.getHolder();
+        int pw = ph.getSurfaceFrame().width(), phh = ph.getSurfaceFrame().height();
+        if (pw <= 0) {
+            pw = previewSv.getWidth();
+            phh = previewSv.getHeight();
+        }
+        mirror.setPreviewSurface(ph.getSurface(), pw, phh);
+    }
+
+    void stopCasting(String msg) {
+        if (!casting) return;
+        log("stopCasting " + (msg == null ? "" : msg));
+        casting = false;
+        h.removeCallbacks(castTick);
+        kbd.setVisibility(View.GONE);
+        panel.setVisibility(View.GONE);
+        cursorView.clear();
+        cursorView.setVisibility(View.GONE);
+        final int oldVd = vdId;
+        if (oldVd > 0) Bridge.send("vd_clean " + oldVd);
+        Bridge.send("id -1");
+        Bridge.send("ime_off");
+        Mirror m = mirror;
+        mirror = null;
+        if (m != null) {
+            // 给守护进程留出清理虚拟屏任务的时间，再销毁虚拟屏
+            if (oldVd > 0) h.postDelayed(m::stop, 350);
+            else m.stop();
+        }
+        if (tvPres != null) {
+            try {
+                tvPres.dismiss();
+            } catch (Throwable ignored) {
+            }
+            tvPres = null;
+        }
+        previewReady = false;
+        tvReady = false;
+        tvSurface = null;
+        vdId = -1;
+        castRoot.setVisibility(View.GONE);
+        home.setVisibility(View.VISIBLE);
+        applyKeepScreenOn();
+        refreshHome();
+        refreshBeat();
+        if (msg != null) toast(msg);
+    }
+
+    final Runnable castTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!casting) return;
+            updateChrome();
+            h.postDelayed(this, 1000);
+        }
+    };
+
+    void updateChrome() {
+        Display ext = findExternal();
+        String extRes = "外接未连接";
+        if (ext != null) {
+            DisplayMetrics me = new DisplayMetrics();
+            ext.getRealMetrics(me);
+            extRes = "外接 " + me.widthPixels + "×" + me.heightPixels;
+        }
+        String out = mirror != null ? (mirror.W + "×" + mirror.H)
+                : (resolutionIdx == 2 ? "3840×2160" : (resolutionIdx == 1 ? "1920×1080" : "2560×1440"));
+        float fps = mirror != null ? mirror.getFps() : 0f;
+        String info = extRes + " · 输出 " + out + " · " + (inputMode == 0 ? "触控已连接" : "触控板模式");
+        if (fps > 0.5f) info += String.format(Locale.US, " · %.0f fps", fps);
+        Display d0 = getWindowManager().getDefaultDisplay();
+        DisplayMetrics m0 = new DisplayMetrics();
+        d0.getRealMetrics(m0);
+        String chip = "平板主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
+        chrome.setState(kbd.getVisibility() == View.VISIBLE, inputMode == 1, info, chip);
+    }
+
+    // ---------------- Mirror.Listener ----------------
+    @Override
+    public void onVdReady(final int id) {
+        h.post(() -> {
+            vdId = id;
+            VdGuard.setVdId(id);
+            log("VD_READY id=" + id);
+            Bridge.send("id " + id);
+            Bridge.send("ime_on");
+            updateChrome();
+            h.postDelayed(() -> {
+                if (casting) Bridge.send("am -n com.y700.probe/.DeskActivity");
+            }, 450);
+        });
+    }
+
+    @Override
+    public void onLog(String msg) {
+        Log.i(TAG, msg);
+        if (msg != null && msg.startsWith("VD ready")) updateChrome();
+    }
+
+    // ---------------- 控制条 ----------------
+    final CastChrome.Listener chromeListener = new CastChrome.Listener() {
+        @Override
+        public void onBack() {
+            Bridge.send("key 4");
+        }
+
+        @Override
+        public void onHome() {
+            Bridge.send("am -n com.y700.probe/.DeskActivity");
+        }
+
+        @Override
+        public void onRecents() {
+            toggleKeyboard(false);
+            panel.open(1);
+            updatePreviewPaused();
+        }
+
+        @Override
+        public void onKeyboard() {
+            toggleKeyboard(kbd.getVisibility() != View.VISIBLE);
+        }
+
+        @Override
+        public void onApps() {
+            toggleKeyboard(false);
+            panel.open(0);
+            updatePreviewPaused();
+        }
+
+        @Override
+        public void onToggleInput() {
+            inputMode = inputMode == 0 ? 1 : 0;
+            prefs.edit().putInt("input", inputMode).apply();
+            if (inputMode == 1) {
+                initCursor();
+                cursorView.setVisibility(View.VISIBLE);
+                float[] p0 = pxFromVd(0);
+                cursorView.setPos(p0[0], p0[1]);
+                toast("触控板模式：拖动移动指针，轻点=点击，双指上下滚动");
+            } else {
+                cursorView.setVisibility(View.GONE);
+                cursorView.clear();
+                toast("直接触控模式");
+            }
+            updateChrome();
+        }
+
+        @Override
+        public void onDisconnect() {
+            stopCasting("已断开扩展投送");
+        }
+    };
+
+    void toggleKeyboard(boolean show) {
+        if (show) {
+            panel.setVisibility(View.GONE);
+            kbd.setVisibility(View.VISIBLE);
+            kbd.bringToFront();
+        } else {
+            kbd.setVisibility(View.GONE);
+        }
+        updatePreviewPaused();
+        updateChrome();
+    }
+
+    /** 我们自己的浮层（应用面板/键盘）打开时，平板预览降到低帧率，把 GPU 让给 UI。 */
+    void updatePreviewPaused() {
+        boolean overlay = panel.getVisibility() == View.VISIBLE
+                || kbd.getVisibility() == View.VISIBLE;
+        if (mirror != null) mirror.setPreviewInterval(overlay ? 6 : 1);
+    }
+
+    final AppPanel.Listener panelListener = new AppPanel.Listener() {
+        @Override
+        public void onLaunch(AppPanel.AppItem item) {
+            panel.setVisibility(View.GONE);
+            updatePreviewPaused();
+            Recents.add(MainActivity.this, item.pkg, item.cls, item.label);
+            Bridge.send("am -n " + item.pkg + "/" + item.cls);
+            log("launch on vd " + item.pkg + "/" + item.cls);
+        }
+
+        @Override
+        public void onClose() {
+            panel.setVisibility(View.GONE);
+            updatePreviewPaused();
+        }
+
+        @Override
+        public void onPinChanged(String label, boolean pinned) {
+            toast(pinned ? ("已固定到首页：" + label) : ("已从首页移除：" + label));
+        }
+    };
+
+    // ---------------- 预览触摸（多指 / 触控板） ----------------
+    boolean coalesceMove = true;   // MOVE 合并：每个 vsync 最多注入一次，避免注入洪峰把队列压死
+    final float[] mvX = new float[10], mvY = new float[10];
+    final int[] mvId = new int[10];
+    int mvN = 0, mvAction = 0, mvIdx = 0;
+    long mvDown = 0, mvEt = 0;
+    boolean mvDirty = false, mvPosted = false;
+
+    final Runnable mvFlushTask = new Runnable() {
+        @Override
+        public void run() {
+            mvPosted = false;
+            flushMove();
+        }
+    };
+
+    void flushMove() {
+        if (!mvDirty) return;
+        mvDirty = false;
+        StringBuilder sb = new StringBuilder();
+        sb.append("mt ").append(mvAction).append(' ').append(mvIdx).append(' ')
+                .append(mvDown).append(' ').append(mvEt).append(' ').append(mvN);
+        for (int i = 0; i < mvN; i++) {
+            sb.append(' ').append(String.format(Locale.US, "%.1f", mvX[i]))
+                    .append(' ').append(String.format(Locale.US, "%.1f", mvY[i]))
+                    .append(' ').append(mvId[i]);
+        }
+        Bridge.send(sb.toString());
+    }
+
+    boolean onPreviewTouch(View v, MotionEvent ev) {
+        if (!casting || mirror == null) return true;
+        if (inputMode == 0) forwardTouch(ev);
+        else handleTrackpad(ev);
+        return true;
+    }
+
+    void forwardTouch(MotionEvent ev) {
+        Mirror m = mirror;
+        if (m == null) return;
+        int w = previewSv.getWidth(), ht = previewSv.getHeight();
+        if (w <= 0 || ht <= 0) return;
+        int masked = ev.getActionMasked();
+        // 用硬件时间戳而不是"收到事件的时间"，才能量出从手指按下到注入的真实全链路延迟
+        if (masked == MotionEvent.ACTION_DOWN) touchDownTime = ev.getDownTime();
+        if (touchDownTime == 0) touchDownTime = ev.getDownTime();
+        long et = ev.getEventTime();
+        int n = ev.getPointerCount();
+        int idx = (masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP)
+                ? ev.getActionIndex() : 0;
+
+        if (masked == MotionEvent.ACTION_MOVE && coalesceMove) {
+            mvN = Math.min(n, 10);
+            for (int i = 0; i < mvN; i++) {
+                double[] p = mapPreviewToVd(ev.getX(i), ev.getY(i), w, ht, m);
+                mvX[i] = (float) p[0];
+                mvY[i] = (float) p[1];
+                mvId[i] = ev.getPointerId(i);
+            }
+            mvAction = masked;
+            mvIdx = idx;
+            mvDown = touchDownTime;
+            mvEt = et;
+            mvDirty = true;
+            if (!mvPosted) {
+                mvPosted = true;
+                h.post(mvFlushTask);
+            }
+            return;
+        }
+        flushMove();
+        StringBuilder sb = new StringBuilder();
+        sb.append("mt ").append(masked).append(' ').append(idx).append(' ')
+                .append(touchDownTime).append(' ').append(et).append(' ').append(n);
+        for (int i = 0; i < n; i++) {
+            double[] p = mapPreviewToVd(ev.getX(i), ev.getY(i), w, ht, m);
+            sb.append(' ').append(String.format(Locale.US, "%.1f", p[0]))
+                    .append(' ').append(String.format(Locale.US, "%.1f", p[1]))
+                    .append(' ').append(ev.getPointerId(i));
+        }
+        Bridge.send(sb.toString());
+    }
+
+    double[] mapPreviewToVd(float x, float y, int w, int ht, Mirror m) {
+        double vw = w, vh = (double) w * m.H / m.W;
+        if (vh > ht) {
+            vh = ht;
+            vw = (double) ht * m.W / m.H;
+        }
+        double vx = (w - vw) / 2, vy = (ht - vh) / 2;
+        double dx = (x - vx) * m.W / vw;
+        double dy = (y - vy) * m.H / vh;
+        dx = Math.max(0, Math.min(m.W - 1, dx));
+        dy = Math.max(0, Math.min(m.H - 1, dy));
+        return new double[]{dx, dy};
+    }
+
+    float[] pxFromVd(float vx0) {
+        // 用当前视图尺寸把 VD 坐标反算为预览像素（x 与 y 共用一个适配公式）
+        Mirror m = mirror;
+        int w = previewSv.getWidth(), ht = previewSv.getHeight();
+        float[] out = new float[2];
+        if (m == null || w <= 0 || ht <= 0) return out;
+        double vw = w, vh = (double) w * m.H / m.W;
+        if (vh > ht) {
+            vh = ht;
+            vw = (double) ht * m.W / m.H;
+        }
+        double ox = (w - vw) / 2, oy = (ht - vh) / 2;
+        out[0] = (float) (ox + curX * vw / m.W);
+        out[1] = (float) (oy + curY * vh / m.H);
+        return out;
+    }
+
+    void initCursor() {
+        Mirror m = mirror;
+        if (m == null) return;
+        curX = m.W / 2f;
+        curY = m.H / 2f;
+        curInit = true;
+    }
+
+    void handleTrackpad(MotionEvent ev) {
+        Mirror m = mirror;
+        if (m == null) return;
+        int mask = ev.getActionMasked();
+        int pc = ev.getPointerCount();
+        float avgX = 0, avgY = 0;
+        for (int i = 0; i < pc; i++) {
+            avgX += ev.getX(i);
+            avgY += ev.getY(i);
+        }
+        avgX /= pc;
+        avgY /= pc;
+        int w = previewSv.getWidth(), ht = previewSv.getHeight();
+        long now = SystemClock.uptimeMillis();
+        if (mask == MotionEvent.ACTION_DOWN) {
+            if (!curInit) initCursor();
+            tpLastAvgX = avgX;
+            tpLastAvgY = avgY;
+            tpStartX = avgX;
+            tpStartY = avgY;
+            tpMoved = false;
+            tpMulti = false;
+            tpDownTime = now;
+            return;
+        }
+        if (mask == MotionEvent.ACTION_POINTER_DOWN) {
+            tpMulti = true;
+            tpMoved = true;
+            tpLastAvgX = avgX;
+            tpLastAvgY = avgY;
+            return;
+        }
+        if (mask == MotionEvent.ACTION_POINTER_UP) {
+            tpMulti = true;
+            tpMoved = true;
+            tpLastAvgX = avgX;
+            tpLastAvgY = avgY;
+            return;
+        }
+        if (mask == MotionEvent.ACTION_MOVE) {
+            if (pc >= 2) {
+                float dy = avgY - tpLastAvgY;
+                tpLastAvgX = avgX;
+                tpLastAvgY = avgY;
+                if (Math.abs(dy) > 2 * getResources().getDisplayMetrics().density && now - tpLastScroll > 45) {
+                    tpLastScroll = now;
+                    float v = -dy * 0.04f;
+                    if (v > 6) v = 6;
+                    if (v < -6) v = -6;
+                    Bridge.send(String.format(Locale.US, "ms %.1f %.1f %.3f 0", curX, curY, v));
+                }
+            } else {
+                float dx = avgX - tpLastAvgX, dy = avgY - tpLastAvgY;
+                tpLastAvgX = avgX;
+                tpLastAvgY = avgY;
+                if (Math.hypot(avgX - tpStartX, avgY - tpStartY) > 6 * getResources().getDisplayMetrics().density) tpMoved = true;
+                double vw = w, vh = (double) w * m.H / m.W;
+                if (vh > ht) {
+                    vh = ht;
+                    vw = (double) ht * m.W / m.H;
+                }
+                float scale = (float) (m.W / vw) * 1.15f;
+                curX = Math.max(0, Math.min(m.W - 2, curX + dx * scale));
+                curY = Math.max(0, Math.min(m.H - 2, curY + dy * scale));
+                if (now - tpLastMouse >= 12) {
+                    tpLastMouse = now;
+                    Bridge.send(String.format(Locale.US, "mm %.1f %.1f", curX, curY));
+                }
+                float[] p = pxFromVd(curX);
+                cursorView.setPos(p[0], p[1]);
+            }
+            return;
+        }
+        if (mask == MotionEvent.ACTION_UP) {
+            if (!tpMoved && !tpMulti && now - tpDownTime < 450) {
+                Bridge.send(String.format(Locale.US, "mc %.1f %.1f", curX, curY));
+                float[] p = pxFromVd(curX);
+                cursorView.setPos(p[0], p[1]);
+            }
+        }
+    }
+
+    // ---------------- Display / 生命周期 ----------------
+    Display findExternal() {
+        Display best = null;
+        for (Display d : dm.getDisplays()) {
+            if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+            if ((d.getFlags() & Display.FLAG_PRESENTATION) != 0) return d;
+            String n = d.getName();
+            if (best == null && n != null && (n.contains("HDMI") || n.contains("DP") || n.contains("外接")))
+                best = d;
+        }
+        return best;
+    }
+
+    @Override
+    public void onDisplayAdded(int displayId) {
+        refreshHome();
+        refreshBeat();
+    }
+
+    @Override
+    public void onDisplayRemoved(int displayId) {
+        log("display removed " + displayId);
+        if (casting && findExternal() == null) {
+            stopCasting("外接显示器已断开");
+        }
+        refreshHome();
+        refreshBeat();
+    }
+
+    @Override
+    public void onDisplayChanged(int displayId) {
+        refreshHome();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("auto", false) && !casting) {
+            h.postDelayed(this::startCasting, 300);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemBars();
+        Bridge.connect(getApplicationContext());
+        refreshHome();
+        refreshBeat();
+        h.removeCallbacks(homeTick);
+        h.post(homeTick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        setBeat(false);
+        h.removeCallbacks(homeTick);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // 外接屏接入时，系统弹窗（侧边栏 / 外接提示等）会周期性抢走窗口焦点，
+        // 焦点一丢系统栏就滑出来，焦点回来我们又压回去 —— 这就是首页闪屏。
+        // 所以得失焦点都压一次，尽量让系统栏根本没机会露出来。
+        hideSystemBars();
+        log("windowFocus=" + hasFocus + " barsVisible=" + barsVisible());
+    }
+
+    boolean barsVisible() {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        try {
+            WindowInsets ins = getWindow().getDecorView().getRootWindowInsets();
+            if (ins == null) return false;
+            return ins.isVisible(WindowInsets.Type.statusBars())
+                    || ins.isVisible(WindowInsets.Type.navigationBars());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    void hideSystemBars() {
+        Window w = getWindow();
+        View decor = w.getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                // 内容始终铺满整屏：系统栏出现或消失都不再改变窗口尺寸，
+                // 避免首页整页缩放跳动。
+                w.setDecorFitsSystemWindows(false);
+                WindowInsetsController c = decor.getWindowInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(WindowInsets.Type.systemBars());
+                }
+                return;
+            } catch (Throwable t) {
+                log("insets controller fail " + t);
+            }
+        }
+        decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (panel.getVisibility() == View.VISIBLE) {
+            panel.setVisibility(View.GONE);
+            return;
+        }
+        if (kbd.getVisibility() == View.VISIBLE) {
+            toggleKeyboard(false);
+            return;
+        }
+        if (casting) {
+            stopCasting("已断开扩展投送");
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        h.removeCallbacks(castTick);
+        h.removeCallbacks(homeTick);
+        try {
+            dm.unregisterDisplayListener(this);
+        } catch (Throwable ignored) {
+        }
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(screenOffReceiver);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            unregisterReceiver(dbgReceiver);
+        } catch (Throwable ignored) {
+        }
+        h.removeCallbacks(dbgBeat);
+        setBeat(false);
+        if (mirror != null) {
+            mirror.stop();
+            mirror = null;
+        }
+        if (casting) Bridge.send("ime_off");
+        if (tvPres != null) {
+            try {
+                tvPres.dismiss();
+            } catch (Throwable ignored) {
+            }
+            tvPres = null;
+        }
+        casting = false;
+        super.onDestroy();
+    }
+
+    void toast(String s) {
+        try {
+            Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void log(String s) {
+        Log.i(TAG, s);
+    }
+
+    // ---------------- 电视端 Presentation ----------------
+    class TvPresentation extends Presentation {
+        SurfaceView sv;
+
+        TvPresentation(Context outer, Display d) {
+            super(outer, d);
+        }
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            FrameLayout r = new FrameLayout(getContext());
+            r.setBackgroundColor(Color.rgb(10, 12, 16));
+            sv = new SurfaceView(getContext());
+            r.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+            setContentView(r);
+            Window w = getWindow();
+            w.setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            w.setLayout(-1, -1);
+            w.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+
+            sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override
+                public void surfaceCreated(SurfaceHolder holder) {
+                    log("tv surface created " + holder.getSurfaceFrame().width() + "x" + holder.getSurfaceFrame().height());
+                    tvSurface = holder.getSurface();
+                    tvW = holder.getSurfaceFrame().width();
+                    tvH = holder.getSurfaceFrame().height();
+                    tvReady = true;
+                    if (mirror != null && casting) mirror.setTvSurface(tvSurface, tvW, tvH);
+                }
+
+                @Override
+                public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    tvSurface = holder.getSurface();
+                    tvW = width;
+                    tvH = height;
+                    if (mirror != null && casting) mirror.setTvSurface(tvSurface, tvW, tvH);
+                }
+
+                @Override
+                public void surfaceDestroyed(SurfaceHolder holder) {
+                    log("tv surface destroyed");
+                    tvReady = false;
+                    tvSurface = null;
+                    if (mirror != null) mirror.setTvSurface(null, 0, 0);
+                }
+            });
+        }
+    }
+}

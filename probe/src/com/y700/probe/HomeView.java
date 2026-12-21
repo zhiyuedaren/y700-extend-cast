@@ -1,0 +1,425 @@
+package com.y700.probe;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.text.TextPaint;
+import android.view.MotionEvent;
+import android.view.View;
+
+/** 主界面（复刻 mockup-v0.3 屏幕 1），全部自绘。设计坐标系 1080×675。 */
+public class HomeView extends View {
+    public interface Listener {
+        void onStart();
+        void onResolution(int idx);
+        void onInputMode();
+        void onKeepAwake();
+    }
+
+    Listener listener;
+    int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
+    int inputMode = 0;          // 0 = 直接触控, 1 = 触控板
+    boolean keepAwake = true;
+    boolean externalConnected = false;
+    boolean rootOk = false;
+    String mainRes = "3040 × 1904";
+    String mainDpi = "440 dpi";
+    String extTitle = "外接 16:9 显示器";
+    String extIdText = "";
+    String extLine1 = "";
+    String extLine2 = "系统 PC 桌面将由「扩展投送」全屏接管";
+
+    float s = 1f, offX = 0, offY = 0;
+
+    // 全屏渐变只创建一次：每次 onDraw 新建 shader 会让整屏重绘变重。
+    Paint pBoard, pGlow, pGlow2, pMark, pStartGradient;
+    final RectF rRes0 = new RectF(), rRes1 = new RectF(), rRes2 = new RectF(),
+            rInput = new RectF(), rAwake = new RectF(), rStart = new RectF();
+
+    void initPaints() {
+        if (pBoard != null) return;
+        pBoard = U.fill(U.BOARD);
+        pGlow = U.fill(0xFFFFFFFF);
+        pGlow.setShader(new RadialGradient(80, -40, 520,
+                new int[]{0x1AC9F43F, 0x00C9F43F}, null, Shader.TileMode.CLAMP));
+        pGlow2 = U.fill(0xFFFFFFFF);
+        pGlow2.setShader(new RadialGradient(1010, 100, 480,
+                new int[]{0x1259A9FF, 0x0059A9FF}, null, Shader.TileMode.CLAMP));
+        pMark = U.fill(0xFFFFFFFF);
+        pMark.setShader(new LinearGradient(28, 24, 72, 68,
+                0xFFD9FF63, 0xFFA8D92A, Shader.TileMode.CLAMP));
+        pStartGradient = U.fill(0xFFFFFFFF);
+        pStartGradient.setShader(new LinearGradient(0, 593, 0, 651,
+                0xFFD9FF63, 0xFFB6E52F, Shader.TileMode.CLAMP));
+    }
+
+    public HomeView(Context c) {
+        super(c);
+        setFocusable(true);
+    }
+
+    public void setListener(Listener l) {
+        listener = l;
+    }
+
+    private static boolean same(String a, String b) {
+        return a == null ? b == null : a.equals(b);
+    }
+
+    public void update(int resIdx, int inputMode, boolean keepAwake, boolean ext, boolean root,
+                       String mainRes, String mainDpi, String extTitle, String extIdText,
+                       String extLine1) {
+        // 首页定时器每 1.5 秒会调一次；内容没变就不要重绘整屏。
+        // 全屏自绘 View 反复 invalidate 会在外接屏接入时造成可见闪帧。
+        if (resIdx == resolutionIdx && inputMode == this.inputMode
+                && keepAwake == this.keepAwake && ext == externalConnected
+                && root == rootOk
+                && same(mainRes, this.mainRes) && same(mainDpi, this.mainDpi)
+                && same(extTitle, this.extTitle) && same(extIdText, this.extIdText)
+                && same(extLine1, this.extLine1)) {
+            return;
+        }
+        this.resolutionIdx = resIdx;
+        this.inputMode = inputMode;
+        this.keepAwake = keepAwake;
+        this.externalConnected = ext;
+        this.rootOk = root;
+        if (mainRes != null) this.mainRes = mainRes;
+        if (mainDpi != null) this.mainDpi = mainDpi;
+        if (extTitle != null) this.extTitle = extTitle;
+        if (extIdText != null) this.extIdText = extIdText;
+        if (extLine1 != null) this.extLine1 = extLine1;
+        invalidate();
+    }
+
+    private void fit() {
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        s = Math.min(w / 1080f, h / 675f);
+        offX = (w - 1080f * s) / 2f;
+        offY = (h - 675f * s) / 2f;
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        fit();
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        fit();
+        canvas.drawColor(U.PAGE);
+        canvas.save();
+        canvas.translate(offX, offY);
+        canvas.scale(s, s);
+
+        // 背景
+        initPaints();
+        canvas.drawRect(0, 0, 1080, 675, pBoard);
+        canvas.drawRect(0, 0, 1080, 675, pGlow);
+        canvas.drawRect(0, 0, 1080, 675, pGlow2);
+
+        // 顶栏
+        U.rr(canvas, 28, 24, 44, 44, 13, pMark);
+        TextPaint markT = U.text(14f, U.LIME_INK, U.BOLD);
+        markT.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("16:9", 50, 24 + 27, markT);
+
+        canvas.drawText("扩展投送", 85, 24 + 19, U.text(19f, U.TEXT, U.BOLD));
+        canvas.drawText("拯救者 Y700 四代 · TB322FC · 有线扩展 DP Alt", 85, 24 + 40, U.text(11.5f, U.DIM2, U.SANS));
+
+        // 右上角 chips
+        String chip1 = externalConnected ? "外接已连接" : "未检测到外接";
+        String chip2 = rootOk ? "Root 已连接" : "守护未连接";
+        float w1 = U.chipWidth(chip1), w2 = U.chipWidth(chip2);
+        float chipY = 24 + 9;
+        U.chip(canvas, 1080 - 28 - w1, chipY, chip1,
+                externalConnected ? 0xFFB9E83A : U.AMBER,
+                externalConnected ? 0x1AC9F43F : 0x1AFFB648,
+                externalConnected ? 0x40C9F43F : 0x48FFB648);
+        U.chip(canvas, 1080 - 28 - w1 - 10 - w2, chipY, chip2,
+                rootOk ? 0xFFB9E83A : U.AMBER,
+                rootOk ? 0x1AC9F43F : 0x1AFFB648,
+                rootOk ? 0x40C9F43F : 0x48FFB648);
+
+        // ---------------- 左列 ----------------
+        float lx = 28, lw = 557;
+        float top = 96;
+
+        // 卡片1：当前主屏
+        float c1h = 184;
+        U.card(canvas, lx, top, lw, c1h, 18, 0xEB1A212A, 0xEB12181F);
+        canvas.drawText("当前主屏", lx + 18, top + 28, U.text(12f, U.DIM, U.SANS));
+        String nativeChip = "16:10 原生 · 不修改";
+        float nw = U.chipWidth(nativeChip);
+        U.chip(canvas, lx + lw - 18 - nw, top + 12, nativeChip, 0xFF9FB0C3, 0x1A8CA0B4, 0x338CA0B4);
+
+        TextPaint numP = U.text(43f, U.TEXT, U.BOLD);
+        float nx = lx + 18;
+        String a = mainRes.split("×")[0].trim();
+        String b = mainRes.contains("×") ? mainRes.split("×")[1].trim() : "";
+        canvas.drawText(a, nx, top + 88, numP);
+        nx += numP.measureText(a) + 8;
+        canvas.drawText("×", nx, top + 88, U.text(23f, U.DIM2, U.SANS));
+        nx += U.text(23f, U.DIM2, U.SANS).measureText("×") + 10;
+        canvas.drawText(b, nx, top + 88, numP);
+
+        float rx = lx + lw - 18 - 86, ry = top + 44;
+        U.rr(canvas, rx, ry, 86, 54, 9, U.fill(0x0FC9F43F));
+        U.rr(canvas, rx, ry, 86, 54, 9, U.stroke(0x8CC9F43F, 1.5f));
+        Paint dash = U.stroke(0x47C9F43F, 1f);
+        dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{4, 3}, 0));
+        U.rr(canvas, rx + 7, ry + 7, 72, 40, 5, dash);
+        TextPaint ratioT = U.text(13f, U.LIME, U.BOLD);
+        ratioT.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("16:10", rx + 43, ry + 32, ratioT);
+        ratioT.setTextAlign(Paint.Align.LEFT);
+
+        // 主屏 meta
+        canvas.drawLine(lx + 18, top + 112, lx + lw - 18, top + 112, U.stroke(0x0DFFFFFF, 1f));
+        String[][] meta = {
+                {"逻辑密度", mainDpi, ""},
+                {"主屏参数", "零改动", "good"},
+                {"触控设备", "NVT · 正常", ""},
+                {"投送时平板", "预览 + 触控", ""}
+        };
+        float mx = lx + 18;
+        float colW = (lw - 36) / 4f;
+        for (int i = 0; i < meta.length; i++) {
+            if (i > 0) canvas.drawLine(mx + 13, top + 122, mx + 13, top + 164, U.stroke(0x0DFFFFFF, 1f));
+            canvas.drawText(meta[i][0], mx + (i > 0 ? 13 : 0), top + 134, U.text(10.5f, U.DIM2, U.SANS));
+            canvas.drawText(meta[i][1], mx + (i > 0 ? 13 : 0), top + 153,
+                    U.text(12.5f, "good".equals(meta[i][2]) ? U.LIME : 0xFFDBE4EE, U.MED));
+            mx += colW;
+        }
+
+        // 卡片2：外接显示器
+        float c2y = top + c1h + 14;
+        float c2h = 124;
+        U.card(canvas, lx, c2y, lw, c2h, 18, 0xEB1A212A, 0xEB12181F);
+        canvas.drawText("外接显示器", lx + 18, c2y + 28, U.text(12f, U.DIM, U.SANS));
+        String extChip = externalConnected ? "16:9 · 扩展模式" : "等待连接";
+        float ew = U.chipWidth(extChip);
+        U.chip(canvas, lx + lw - 18 - ew, c2y + 12, extChip,
+                externalConnected ? U.LIME : U.AMBER,
+                externalConnected ? 0x1AC9F43F : 0x1AFFB648,
+                externalConnected ? 0x5CC9F43F : 0x48FFB648);
+
+        // 外接缩略图（3×2 小格）
+        float tx = lx + 18, ty = c2y + 42;
+        U.rr(canvas, tx, ty, 128, 72, 9, U.fill(0xFF0A0F14));
+        U.rr(canvas, tx, ty, 128, 72, 9, U.stroke(0x8CC9F43F, 1f));
+        for (int r = 0; r < 2; r++) {
+            for (int c = 0; c < 3; c++) {
+                float bx = tx + 6 + c * 39, by = ty + 6 + r * 31;
+                Paint tp = U.fill(0xFF223018);
+                tp.setStrokeWidth(1f);
+                U.rr(canvas, bx, by, 36, 28, 4, tp);
+                U.rr(canvas, bx, by, 36, 28, 4, U.stroke(0x38C9F43F, 1f));
+            }
+        }
+
+        float ix = tx + 128 + 16;
+        TextPaint extT = U.text(15f, U.TEXT, U.BOLD);
+        canvas.drawText(extTitle, ix, c2y + 62, extT);
+        float tw = extT.measureText(extTitle) + 8;
+        canvas.drawText(extIdText == null ? "" : extIdText, ix + tw, c2y + 62, U.text(10f, U.DIM2, U.SANS));
+
+        if (externalConnected) {
+            TextPaint l1 = U.text(11f, U.DIM, U.SANS);
+            canvas.drawText(extLine1 == null ? "" : extLine1, ix, c2y + 82, l1);
+            canvas.drawText(extLine2, ix, c2y + 100, U.text(11f, U.DIM, U.SANS));
+        } else {
+            canvas.drawText("请用 USB-C 线连接 16:9 显示器 / 电视", ix, c2y + 82, U.text(11f, U.DIM, U.SANS));
+            canvas.drawText("插线后会自动进入扩展投送", ix, c2y + 100, U.text(11f, U.DIM2, U.SANS));
+        }
+
+        // 底部动作按钮（左列底部）：只保留"开始扩展投送"，满屏独占，不再提供兼容镜像
+        float by = 651 - 58;
+        rStart.set(lx, by, lx + lw, by + 58);
+        // 不再检查外接连接：按钮恒可点；无线缆时投送进入"仅预览"模式（便于测试）
+        U.rr(canvas, rStart.left, by, rStart.width(), 58, 16, pStartGradient);
+        U.iconPlay(canvas, rStart.centerX() - 76, rStart.centerY() - 1, 20, U.LIME_INK);
+        canvas.drawText("开始扩展投送", rStart.centerX() - 58, rStart.centerY() + 6, U.text(16f, U.LIME_INK, U.BOLD));
+
+        // ---------------- 右列 ----------------
+        float rx0 = 603, rw = 449;
+
+        // 设置卡片
+        float sh = 292;
+        U.card(canvas, rx0, 96, rw, sh, 18, 0xEB1A212A, 0xEB12181F);
+        canvas.drawText("投送设置", rx0 + 18, 96 + 28, U.text(12f, U.DIM, U.SANS));
+        TextPaint tiny = U.text(10f, U.DIM2, U.SANS);
+        tiny.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText("无需改主屏", rx0 + rw - 18, 96 + 28, tiny);
+        tiny.setTextAlign(Paint.Align.LEFT);
+
+        float segY = 96 + 44;
+        float segW = (rw - 36 - 20) / 3f, segH = 72;
+        rRes0.set(rx0 + 18, segY, rx0 + 18 + segW, segY + segH);
+        rRes1.set(rx0 + 18 + segW + 10, segY, rx0 + 18 + 2 * segW + 10, segY + segH);
+        rRes2.set(rx0 + 18 + 2 * (segW + 10), segY, rx0 + rw - 18, segY + segH);
+        drawResOption(canvas, rRes0, "2560 × 1440", "最清晰 · 1280×720dp", "推荐", resolutionIdx == 0, true);
+        drawResOption(canvas, rRes1, "1920 × 1080", "更省电 · 1280×720dp", null, resolutionIdx == 1, false);
+        drawResOption(canvas, rRes2, "3840 × 2160", "4K · 1280×720dp", null, resolutionIdx == 2, false);
+
+        float rowY = segY + segH + 12;
+        float rowH = 48;
+        // row1 逻辑密度
+        drawRow(canvas, rx0 + 18, rowY, rw - 36, rowH, "逻辑密度", "按 16:9 标准换算，App 正常排版",
+                resolutionIdx == 0 ? "320 dpi" : (resolutionIdx == 1 ? "240 dpi" : "480 dpi"));
+        // row2 输入方式
+        rInput.set(rx0 + 18, rowY + rowH, rx0 + rw - 18, rowY + rowH * 2);
+        drawRow(canvas, rx0 + 18, rowY + rowH, rw - 36, rowH, "输入方式", "在平板预览上直接点，也可切触控板",
+                inputMode == 0 ? "直接触控" : "触控板");
+        // row3 屏幕常亮
+        rAwake.set(rx0 + 18, rowY + rowH * 2, rx0 + rw - 18, rowY + rowH * 3);
+        drawRow(canvas, rx0 + 18, rowY + rowH * 2, rw - 36, rowH, "投送时屏幕常亮", "锁屏 / 息屏自动退出投送", null);
+        float sw = 34, shh = 19;
+        float swX = rx0 + rw - 18 - sw, swY = rowY + rowH * 2 + (rowH - shh) / 2f;
+        if (keepAwake) {
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0x38C9F43F));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0x8CC9F43F, 1f));
+            canvas.drawCircle(swX + sw - 10, swY + shh / 2, 6.5f, U.fill(U.LIME));
+        } else {
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0xFF28323D));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0xFF33404E, 1f));
+            canvas.drawCircle(swX + 10, swY + shh / 2, 6.5f, U.fill(0xFF8B98A8));
+        }
+
+        // 说明卡片
+        float ey = 96 + sh + 14;
+        float eh = 651 - ey;
+        U.card(canvas, rx0, ey, rw, eh, 18, 0xEB1A212A, 0xEB12181F);
+        canvas.drawText("投送时会发生什么", rx0 + 18, ey + 28, U.text(12f, U.DIM, U.SANS));
+        tiny.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText("3 步", rx0 + rw - 18, ey + 28, tiny);
+        tiny.setTextAlign(Paint.Align.LEFT);
+
+        String[][] steps = {
+                {"1", "外接显示器：16:9 原生排版，满屏、不变形、不裁切。"},
+                {"2", "平板：全屏显示外接画面预览，直接点 / 滑就是操作外接。"},
+                {"3", "断开 / 拔线 / 锁屏：立即退出，平板回到原样，无任何残留。"}
+        };
+        float sy = ey + 46;
+        for (String[] st : steps) {
+            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.fill(0x1AC9F43F));
+            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.stroke(0x52C9F43F, 1f));
+            TextPaint numT = U.text(11f, U.LIME, U.BOLD);
+            numT.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(st[0], rx0 + 28, sy + 14, numT);
+            numT.setTextAlign(Paint.Align.LEFT);
+            sy = drawWrapped(canvas, st[1], U.text(11.5f, 0xFFB9C6D4, U.SANS),
+                    rx0 + 48, sy + 13, rw - 18 - 48, 17) + 12;
+        }
+
+        float noteY = 651 - 64;
+        canvas.drawLine(rx0 + 18, noteY, rx0 + rw - 18, noteY, U.stroke(0x0EFFFFFF, 1f));
+        drawWrapped(canvas, "全程不执行 wm size / wm density；触摸失灵风险极低。只做受信任虚拟屏满屏投送，主屏参数零改动。",
+                U.text(10.5f, U.DIM2, U.SANS), rx0 + 18, noteY + 18, rw - 36, 16);
+
+        canvas.restore();
+    }
+
+    private void drawResOption(Canvas c, RectF r, String title, String sub, String tag,
+                               boolean selected, boolean recommended) {
+        if (selected) {
+            Paint p = U.fill(U.CARD);
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, 0x1FC9F43F, 0xF2141A21, Shader.TileMode.CLAMP));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 14, p);
+            U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.stroke(0xBFC9F43F, 1.5f));
+        } else {
+            U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.fill(U.CARD));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.stroke(U.LINE, 1f));
+        }
+        c.drawText(title, r.left + 12, r.top + 37, U.text(18f, selected ? U.TEXT : 0xFFDBE4EE, U.BOLD));
+        c.drawText(sub, r.left + 12, r.top + 56, U.text(10f, selected ? 0xFFB9C6D4 : U.DIM2, U.SANS));
+        if (tag != null) {
+            TextPaint tt = U.text(9f, selected ? U.LIME_INK : U.LIME, U.BOLD);
+            float tw = tt.measureText(tag) + 12;
+            float tx = r.right - 9 - tw, ty = r.top + 9;
+            U.rr(c, tx, ty, tw, 16, 8, U.fill(selected ? U.LIME : 0x24C9F43F));
+            tt.setTextAlign(Paint.Align.CENTER);
+            c.drawText(tag, tx + tw / 2, ty + 12, tt);
+            tt.setTextAlign(Paint.Align.LEFT);
+        }
+    }
+
+    private void drawRow(Canvas c, float x, float y, float w, float h,
+                         String title, String sub, String value) {
+        c.drawText(title, x, y + 20, U.text(12f, 0xFFC9D4E0, U.MED));
+        c.drawText(sub, x, y + 36, U.text(10f, U.DIM2, U.SANS));
+        if (value != null) {
+            TextPaint vt = U.text(11f, U.LIME, U.MED);
+            vt.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(value, x + w, y + 27, vt);
+            vt.setTextAlign(Paint.Align.LEFT);
+        }
+        if (y + h < 640) c.drawLine(x, y + h, x + w, y + h, U.stroke(0x0DFFFFFF, 1f));
+    }
+
+    private float drawWrapped(Canvas c, String text, TextPaint p, float x, float baseline,
+                              float maxW, float lineH) {
+        float y = baseline;
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n') {
+                c.drawText(line.toString(), x, y, p);
+                line.setLength(0);
+                y += lineH;
+                continue;
+            }
+            line.append(ch);
+            if (p.measureText(line.toString()) > maxW) {
+                line.setLength(line.length() - 1);
+                c.drawText(line.toString(), x, y, p);
+                line.setLength(0);
+                line.append(ch);
+                y += lineH;
+            }
+        }
+        if (line.length() > 0) {
+            c.drawText(line.toString(), x, y, p);
+        }
+        return y;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            float x = (ev.getX() - offX) / s;
+            float y = (ev.getY() - offY) / s;
+            if (rStart.contains(x, y)) {
+                if (listener != null) listener.onStart();
+                return true;
+            }
+            if (rRes0.contains(x, y)) {
+                if (listener != null) listener.onResolution(0);
+                return true;
+            }
+            if (rRes1.contains(x, y)) {
+                if (listener != null) listener.onResolution(1);
+                return true;
+            }
+            if (rRes2.contains(x, y)) {
+                if (listener != null) listener.onResolution(2);
+                return true;
+            }
+            if (rInput.contains(x, y)) {
+                if (listener != null) listener.onInputMode();
+                return true;
+            }
+            if (rAwake.contains(x, y)) {
+                if (listener != null) listener.onKeepAwake();
+                return true;
+            }
+        }
+        return true;
+    }
+}

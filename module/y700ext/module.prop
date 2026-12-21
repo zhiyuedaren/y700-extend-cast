@@ -1,0 +1,6 @@
+id=y700ext
+name=Y700 Ext Probe
+version=1.0
+versionCode=3
+author=y700
+description=Y700 16:9 扩展投送：开机 root 守护、HDMI 自动进入、App 普通安装

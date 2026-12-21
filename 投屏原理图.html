@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Y700 扩展投屏原理 — 如何满屏 16:9</title>
+<style>
+  body { margin:0; background:#f1f5f9; font-family:"Microsoft YaHei",system-ui,sans-serif; }
+  .wrap { max-width:1760px; margin:0 auto; padding:16px; }
+  svg { width:100%; height:auto; display:block; background:#fff; border-radius:12px; box-shadow:0 2px 12px rgba(0,0,0,.08); }
+  .hint { text-align:center; color:#64748b; font-size:13px; padding:8px; }
+</style>
+</head>
+<body><div class="wrap">
+<svg viewBox="0 0 1720 1180" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ag" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#059669"/></marker>
+    <marker id="ap" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#7c3aed"/></marker>
+    <marker id="ab" markerWidth="10" markerHeight="10" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#2563eb"/></marker>
+  </defs>
+  <text x="860" y="46" text-anchor="middle" font-size="32" font-weight="bold" fill="#1e293b">Y700 扩展投屏原理：如何做到电视满屏 16:9</text>
+
+  <!-- 平板面板 -->
+  <rect x="40" y="90" width="600" height="820" rx="18" fill="#fff" stroke="#2563eb" stroke-width="3"/>
+  <text x="60" y="122" font-size="21" font-weight="bold" fill="#2563eb">平板 Y700 本机屏 (3040×1912) — 画面完全不变</text>
+
+  <rect x="60" y="145" width="560" height="85" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
+  <text x="78" y="172" font-size="19" font-weight="bold" fill="#64748b">本机桌面 (display 0)</text>
+  <text x="78" y="200" font-size="16" fill="#334155">原生系统照常运行，不改 wm size/density，触摸不失灵</text>
+
+  <rect x="60" y="255" width="560" height="180" rx="12" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+  <text x="78" y="283" font-size="19" font-weight="bold" fill="#2563eb">虚拟屏 y700-vd（App 内创建，无物理屏）</text>
+  <text x="78" y="312" font-size="16" fill="#1e293b">DisplayManager.createVirtualDisplay(2560×1440, 320dpi)</text>
+  <text x="78" y="338" font-size="16" fill="#1e293b">= 16:9 画布；PUBLIC | OWN_CONTENT_ONLY、不受信任</text>
+  <text x="78" y="364" font-size="16" fill="#64748b">（所以没有 ZUI 任务栏 / 状态栏遮挡）</text>
+  <text x="78" y="390" font-size="16" fill="#1e293b">am start --display &lt;vd&gt; --windowingMode 1</text>
+  <text x="78" y="416" font-size="16" fill="#1e293b">→ 应用全屏启动到虚拟屏上</text>
+  <line x1="340" y1="230" x2="340" y2="250" stroke="#2563eb" stroke-width="3" marker-end="url(#ab)"/>
+
+  <rect x="60" y="455" width="560" height="110" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+  <text x="78" y="483" font-size="19" font-weight="bold" fill="#059669">Mirror.java（EGL / GLES 合成器）</text>
+  <text x="78" y="512" font-size="16" fill="#1e293b">从虚拟屏拿 SurfaceTexture，</text>
+  <text x="78" y="538" font-size="16" fill="#1e293b">把同一帧画面同时画到两个 SurfaceView</text>
+  <line x1="340" y1="435" x2="340" y2="450" stroke="#2563eb" stroke-width="3" marker-end="url(#ab)"/>
+  <line x1="340" y1="565" x2="340" y2="582" stroke="#059669" stroke-width="3" marker-end="url(#ag)"/>
+
+  <rect x="60" y="585" width="560" height="95" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+  <text x="78" y="613" font-size="19" font-weight="bold" fill="#059669">平板预览 SurfaceView (1600×912)</text>
+  <text x="78" y="642" font-size="16" fill="#1e293b">投送画面 + 触控光标显示在这里</text>
+  <line x1="340" y1="680" x2="340" y2="700" stroke="#7c3aed" stroke-width="3" marker-end="url(#ap)"/>
+  <text x="352" y="696" font-size="14" fill="#7c3aed">触摸坐标</text>
+
+  <rect x="60" y="705" width="560" height="175" rx="12" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+  <text x="78" y="733" font-size="19" font-weight="bold" fill="#7c3aed">触控 / 键盘回传链路</text>
+  <text x="78" y="762" font-size="16" fill="#1e293b">预览坐标 按比例映射到 VD 坐标</text>
+  <text x="78" y="788" font-size="16" fill="#1e293b">Bridge → FIFO /data/user/0/.../files/inj.fifo</text>
+  <text x="78" y="814" font-size="16" fill="#1e293b">root 守护 Injector（app_process，KernelSU 拉起）</text>
+  <text x="78" y="840" font-size="16" fill="#1e293b">injectInputEvent(ev) + setDisplayId(vd)</text>
+  <text x="78" y="866" font-size="16" fill="#1e293b">→ 事件注入回虚拟屏</text>
+  <text x="60" y="902" font-size="14" fill="#64748b">FIFO 协议：d/m/u 单指 · mt 多指 · key 键 · txt 文本 · am 启动</text>
+
+  <!-- 注入回环 -->
+  <path d="M 60 790 L 50 790 L 50 345 L 58 345" fill="none" stroke="#7c3aed" stroke-width="3" marker-end="url(#ap)"/>
+  <text x="36" y="560" font-size="14" fill="#7c3aed" text-anchor="middle" writing-mode="tb">注入回虚拟屏</text>
+
+  <!-- 电视面板 -->
+  <rect x="1080" y="90" width="610" height="820" rx="18" fill="#fff" stroke="#ea580c" stroke-width="3"/>
+  <text x="1100" y="122" font-size="21" font-weight="bold" fill="#ea580c">小米电视（HDMI2，4K 16:9）</text>
+
+  <rect x="1100" y="150" width="570" height="120" rx="12" fill="#fffbeb" stroke="#ea580c" stroke-width="2"/>
+  <text x="1118" y="178" font-size="19" font-weight="bold" fill="#ea580c">连接方式</text>
+  <text x="1118" y="207" font-size="16" fill="#1e293b">USB-C DP Alt Mode → HDMI 有线</text>
+  <text x="1118" y="233" font-size="16" fill="#1e293b">电视作为平板的【扩展屏】（不是镜像）</text>
+  <text x="1118" y="259" font-size="16" fill="#1e293b">DisplayManager 按 FLAG_PRESENTATION 枚举（id 动态）</text>
+
+  <rect x="1100" y="294" width="570" height="190" rx="12" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+  <text x="1118" y="322" font-size="19" font-weight="bold" fill="#ea580c">Presentation 全屏窗口 ← 满屏的关键</text>
+  <text x="1118" y="351" font-size="16" fill="#1e293b">电视 = 一块真实的第二屏幕</text>
+  <text x="1118" y="377" font-size="16" fill="#1e293b">在其上打开 SurfaceView 铺满整屏</text>
+  <text x="1118" y="403" font-size="16" fill="#1e293b">EGL 把虚拟屏 2560×1440 的帧</text>
+  <text x="1118" y="429" font-size="16" fill="#1e293b">GPU 拉伸绘制到这个全屏 SurfaceView</text>
+  <text x="1118" y="455" font-size="16" fill="#1e293b">16:9 → 16:9 无黑边，即满屏</text>
+
+  <rect x="1100" y="508" width="570" height="110" rx="12" fill="#fffbeb" stroke="#ea580c" stroke-width="2"/>
+  <text x="1118" y="536" font-size="19" font-weight="bold" fill="#ea580c">纯 GPU 合成</text>
+  <text x="1118" y="565" font-size="16" fill="#1e293b">不抓屏、不转码、不编码推流</text>
+  <text x="1118" y="591" font-size="16" fill="#1e293b">电视拿到的就是 DP 输出的原生帧</text>
+
+  <!-- 双路渲染箭头 -->
+  <path d="M 624 500 C 830 500, 880 389, 1094 389" fill="none" stroke="#059669" stroke-width="5" marker-end="url(#ag)"/>
+  <text x="858" y="425" text-anchor="middle" font-size="20" font-weight="bold" fill="#059669">同一帧画面 · 双路渲染</text>
+  <text x="858" y="450" text-anchor="middle" font-size="15" fill="#059669">(电视全屏 + 平板预览)</text>
+
+  <!-- 图例 -->
+  <g font-size="14">
+    <line x1="700" y1="700" x2="730" y2="700" stroke="#059669" stroke-width="4"/><text x="738" y="705" fill="#334155">视频通路（GPU 同帧渲染）</text>
+    <line x1="700" y1="726" x2="730" y2="726" stroke="#7c3aed" stroke-width="4"/><text x="738" y="731" fill="#334155">输入通路（FIFO → root 注入）</text>
+    <line x1="700" y1="752" x2="730" y2="752" stroke="#2563eb" stroke-width="4"/><text x="738" y="757" fill="#334155">虚拟屏创建 / 内容来源</text>
+  </g>
+
+  <!-- 底部四条 -->
+  <g>
+    <rect x="40" y="940" width="392" height="180" rx="12" fill="#fff" stroke="#1e293b" stroke-width="2"/>
+    <text x="58" y="972" font-size="19" font-weight="bold" fill="#1e293b">① 虚拟屏天生 16:9</text>
+    <text x="58" y="1004" font-size="15" fill="#475569">2560×1440 画布与电视 16:9 完全同比，</text>
+    <text x="58" y="1030" font-size="15" fill="#475569">渲染内容本身就没有黑边 / 裁剪</text>
+    <rect x="452" y="940" width="392" height="180" rx="12" fill="#fff" stroke="#1e293b" stroke-width="2"/>
+    <text x="470" y="972" font-size="19" font-weight="bold" fill="#1e293b">② 电视是扩展屏，不是镜像</text>
+    <text x="470" y="1004" font-size="15" fill="#475569">Presentation 窗口直接占据</text>
+    <text x="470" y="1030" font-size="15" fill="#475569">电视整块屏幕，系统级全屏</text>
+    <rect x="864" y="940" width="392" height="180" rx="12" fill="#fff" stroke="#1e293b" stroke-width="2"/>
+    <text x="882" y="972" font-size="19" font-weight="bold" fill="#1e293b">③ GPU 硬件拉伸铺满</text>
+    <text x="882" y="1004" font-size="15" fill="#475569">EGL 把 SurfaceTexture 画满全屏</text>
+    <text x="882" y="1030" font-size="15" fill="#475569">SurfaceView，硬件缩放零转码</text>
+    <rect x="1276" y="940" width="392" height="180" rx="12" fill="#fff" stroke="#1e293b" stroke-width="2"/>
+    <text x="1294" y="972" font-size="19" font-weight="bold" fill="#1e293b">④ 不受信任虚拟屏</text>
+    <text x="1294" y="1004" font-size="15" fill="#475569">无 ZUI 任务栏 / 状态栏叠加，</text>
+    <text x="1294" y="1030" font-size="15" fill="#475569">画面纯净铺满整屏</text>
+  </g>
+</svg>
+<div class="hint">绿 = 视频通路（GPU 同帧渲染） · 紫 = 输入通路（FIFO → root 注入） · 蓝 = 虚拟屏内容来源</div>
+</div></body>
+</html>

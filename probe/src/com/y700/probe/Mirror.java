@@ -1,0 +1,387 @@
+package com.y700.probe;
+
+import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+
+/**
+ * 把 16:9 虚拟屏画面用 GPU 同帧输出到电视(TV Presentation Surface)与平板预览 SurfaceView。
+ * 分辨率/密度可配置：2560×1440@320 或 1920×1080@240（均为 1280×720dp）。
+ */
+public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
+    static final String TAG = "Y700Mirror";
+
+    public interface Listener {
+        void onVdReady(int vdId);
+        void onLog(String msg);
+    }
+
+    public final int W, H, DPI;
+    final DisplayManager dm;
+    final Listener listener;
+    final HandlerThread ht;
+    final Handler gh;
+
+    EGLDisplay dpy;
+    EGLContext ctx;
+    EGLConfig cfg;
+    EGLSurface pb;
+    EGLSurface tvEgl, pvEgl;
+    Surface tvSurface, pvSurface;
+    int tvW, tvH, pvW = 160, pvH = 90;
+
+    SurfaceTexture st;
+    Surface vdSurf;
+    VirtualDisplay vd;
+    int vdId = -1;
+    volatile boolean trusted;
+
+    int tex, prog, aPos, aTex, uMtx, sTexLoc;
+    FloatBuffer quad;
+    final float[] mtx = new float[16];
+    volatile boolean running;
+    volatile float fps = 0f;
+    // 我们自己的浮层（应用面板/键盘）打开时，预览降到低帧率而不是完全停：
+    // 停掉会让预览层变静止，反而触发"静止画面 → DPU 周期性垃圾帧"的闪屏。
+    volatile int pvInterval = 1;   // 每 N 帧渲染一次预览，1 = 每帧
+    int pvCounter = 0;
+    int frames = 0;
+    long fpsT0;
+    long tvMs = 0, pvMs = 0;
+
+    public void setPreviewInterval(int n) {
+        pvInterval = Math.max(1, n);
+    }
+
+    public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi) {
+        this.dm = dm;
+        this.listener = l;
+        this.W = w;
+        this.H = h;
+        this.DPI = dpi;
+        this.tvW = w;
+        this.tvH = h;
+        ht = new HandlerThread("glmirror");
+        ht.start();
+        gh = new Handler(ht.getLooper());
+    }
+
+    void log(String s) {
+        Log.i(TAG, s);
+        if (listener != null) listener.onLog(s);
+    }
+
+    public float getFps() {
+        return fps;
+    }
+
+    public int getVdId() {
+        return vdId;
+    }
+
+    public void start() {
+        running = true;
+        gh.post(this::initGl);
+    }
+
+    public void stop() {
+        running = false;
+        gh.post(this::releaseAll);
+        ht.quitSafely();
+    }
+
+    public void setTvSurface(Surface s, int w, int h) {
+        gh.post(() -> {
+            tvSurface = s;
+            tvW = w;
+            tvH = h;
+            attachTv();
+            if (running && dpy != null) drawFrameInternal(false);
+        });
+    }
+
+    public void setPreviewSurface(Surface s, int w, int h) {
+        gh.post(() -> {
+            pvSurface = s;
+            pvW = w;
+            pvH = h;
+            attachPv();
+        });
+    }
+
+    void initGl() {
+        try {
+            dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] ver = new int[2];
+            EGL14.eglInitialize(dpy, ver, 0, ver, 1);
+            int[] ca = {
+                    EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_NONE};
+            EGLConfig[] cfgs = new EGLConfig[1];
+            int[] n = new int[1];
+            EGL14.eglChooseConfig(dpy, ca, 0, cfgs, 0, 1, n, 0);
+            cfg = cfgs[0];
+            int[] cta = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE};
+            ctx = EGL14.eglCreateContext(dpy, cfg, EGL14.EGL_NO_CONTEXT, cta, 0);
+            int[] pba = {EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE};
+            pb = EGL14.eglCreatePbufferSurface(dpy, cfg, pba, 0);
+            if (!EGL14.eglMakeCurrent(dpy, pb, pb, ctx)) {
+                log("eglMakeCurrent failed");
+                return;
+            }
+            initGlState();
+            st = new SurfaceTexture(tex);
+            st.setDefaultBufferSize(W, H);
+            st.setOnFrameAvailableListener(this, gh);
+            vdSurf = new Surface(st);
+            // 优先由 root 守护进程创建「受信任」虚拟屏：不受信任的屏会拒绝第三方 App 内部
+            // startActivity（B 站点视频后会被丢回主屏），受信任屏才能全程留在投送屏内。
+            vd = null;
+            boolean trusted = false;
+            VdBridge.await(1500);
+            int tid = VdBridge.createVd(vdSurf, W, H, DPI);
+            if (tid > 0) {
+                vdId = tid;
+                trusted = true;
+            } else {
+                vd = dm.createVirtualDisplay("y700-vd", W, H, DPI, vdSurf,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                                | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY);
+                if (vd == null) {
+                    log("createVirtualDisplay null");
+                    return;
+                }
+                vdId = vd.getDisplay().getDisplayId();
+            }
+            this.trusted = trusted;
+            fpsT0 = SystemClock.elapsedRealtime();
+            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI
+                    + (trusted ? " trusted" : " untrusted(fallback)"));
+            attachTv();
+            attachPv();
+            if (listener != null) listener.onVdReady(vdId);
+        } catch (Throwable t) {
+            Log.e(TAG, "initGl", t);
+            log("initGl fail " + t);
+        }
+    }
+
+    static int compile(int type, String src) {
+        int s = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(s, src);
+        GLES20.glCompileShader(s);
+        int[] ok = new int[1];
+        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            String info = GLES20.glGetShaderInfoLog(s);
+            GLES20.glDeleteShader(s);
+            throw new RuntimeException("shader compile: " + info);
+        }
+        return s;
+    }
+
+    void initGlState() {
+        String vs = "attribute vec4 aPos; attribute vec4 aTex; uniform mat4 uMtx; varying vec2 vTex;\n"
+                + "void main(){ gl_Position = aPos; vTex = (uMtx * aTex).xy; }";
+        String fs = "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float; varying vec2 vTex; uniform samplerExternalOES sTex;\n"
+                + "void main(){ gl_FragColor = texture2D(sTex, vTex); }";
+        int v = compile(GLES20.GL_VERTEX_SHADER, vs);
+        int f = compile(GLES20.GL_FRAGMENT_SHADER, fs);
+        prog = GLES20.glCreateProgram();
+        GLES20.glAttachShader(prog, v);
+        GLES20.glAttachShader(prog, f);
+        GLES20.glLinkProgram(prog);
+        int[] ok = new int[1];
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("link: " + GLES20.glGetProgramInfoLog(prog));
+        aPos = GLES20.glGetAttribLocation(prog, "aPos");
+        aTex = GLES20.glGetAttribLocation(prog, "aTex");
+        uMtx = GLES20.glGetUniformLocation(prog, "uMtx");
+        sTexLoc = GLES20.glGetUniformLocation(prog, "sTex");
+
+        float[] q = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
+        quad = ByteBuffer.allocateDirect(q.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        quad.put(q).position(0);
+
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        tex = t[0];
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+    }
+
+    void attachTv() {
+        if (ctx == null || tvSurface == null || !tvSurface.isValid()) return;
+        if (tvEgl != null) {
+            EGL14.eglMakeCurrent(dpy, pb, pb, ctx);
+            EGL14.eglDestroySurface(dpy, tvEgl);
+            tvEgl = null;
+        }
+        try {
+            int[] a = {EGL14.EGL_NONE};
+            tvEgl = EGL14.eglCreateWindowSurface(dpy, cfg, tvSurface, a, 0);
+            log("tv surface attach " + (tvEgl != null) + " " + tvW + "x" + tvH);
+        } catch (Throwable t) {
+            log("attachTv fail " + t);
+        }
+    }
+
+    void attachPv() {
+        if (ctx == null || pvSurface == null || !pvSurface.isValid()) return;
+        if (pvEgl != null) {
+            EGL14.eglMakeCurrent(dpy, pb, pb, ctx);
+            EGL14.eglDestroySurface(dpy, pvEgl);
+            pvEgl = null;
+        }
+        try {
+            int[] a = {EGL14.EGL_NONE};
+            pvEgl = EGL14.eglCreateWindowSurface(dpy, cfg, pvSurface, a, 0);
+            log("preview surface attach " + (pvEgl != null) + " " + pvW + "x" + pvH);
+        } catch (Throwable t) {
+            log("attachPv fail " + t);
+        }
+    }
+
+    @Override
+    public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+        gh.post(() -> drawFrameInternal(true));
+    }
+
+    void drawFrame() {
+        drawFrameInternal(true);
+    }
+
+    void drawFrameInternal(boolean update) {
+        if (!running || dpy == null || st == null) return;
+        try {
+            if (!EGL14.eglMakeCurrent(dpy, pb, pb, ctx)) return;
+            if (update) {
+                st.updateTexImage();
+                st.getTransformMatrix(mtx);
+            }
+            long t1 = SystemClock.elapsedRealtime();
+            if (tvEgl != null && tvSurface != null && tvSurface.isValid()) render(tvEgl, tvW, tvH);
+            long t2 = SystemClock.elapsedRealtime();
+            int iv = pvInterval;
+            boolean doPv = pvEgl != null && pvSurface != null && pvSurface.isValid()
+                    && (iv <= 1 || (pvCounter++ % iv) == 0);
+            if (doPv) render(pvEgl, pvW, pvH);
+            long t3 = SystemClock.elapsedRealtime();
+            tvMs += (t2 - t1);
+            pvMs += (t3 - t2);
+            frames++;
+            long now = SystemClock.elapsedRealtime();
+            if (frames == 1) fpsT0 = now;
+            if (now - fpsT0 >= 1000) {
+                fps = frames * 1000f / (now - fpsT0);
+                frames = 0;
+                fpsT0 = now;
+                log("fps=" + String.format("%.1f", fps)
+                        + " tv=" + String.format("%.1f", tvMs / 1000f) + "ms"
+                        + " pv=" + String.format("%.1f", pvMs / 1000f) + "ms");
+                tvMs = 0;
+                pvMs = 0;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "drawFrame", t);
+        }
+    }
+
+    void render(EGLSurface s, int w, int h) {
+        if (!EGL14.eglMakeCurrent(dpy, s, s, ctx)) return;
+        GLES20.glViewport(0, 0, w, h);
+        GLES20.glClearColor(0.03f, 0.035f, 0.045f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+        int vw = w, vh = (int) ((long) w * H / W);
+        if (vh > h) {
+            vh = h;
+            vw = (int) ((long) h * W / H);
+        }
+        int vx = (w - vw) / 2, vy = (h - vh) / 2;
+        GLES20.glViewport(vx, vy, vw, vh);
+
+        GLES20.glUseProgram(prog);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex);
+        GLES20.glUniform1i(sTexLoc, 0);
+        GLES20.glUniformMatrix4fv(uMtx, 1, false, mtx, 0);
+        quad.position(0);
+        GLES20.glEnableVertexAttribArray(aPos);
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quad);
+        quad.position(2);
+        GLES20.glEnableVertexAttribArray(aTex);
+        GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quad);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(aPos);
+        GLES20.glDisableVertexAttribArray(aTex);
+        EGL14.eglSwapBuffers(dpy, s);
+    }
+
+    void releaseAll() {
+        try {
+            if (dpy == null) return;
+            if (vd != null) {
+                vd.release();
+                vd = null;
+            }
+            if (trusted) {
+                VdBridge.release();
+                trusted = false;
+            }
+            if (vdSurf != null) {
+                vdSurf.release();
+                vdSurf = null;
+            }
+            if (st != null) {
+                st.setOnFrameAvailableListener(null);
+                st.release();
+                st = null;
+            }
+            EGL14.eglMakeCurrent(dpy, pb, pb, ctx);
+            if (tvEgl != null) {
+                EGL14.eglDestroySurface(dpy, tvEgl);
+                tvEgl = null;
+            }
+            if (pvEgl != null) {
+                EGL14.eglDestroySurface(dpy, pvEgl);
+                pvEgl = null;
+            }
+            if (pb != null) {
+                EGL14.eglDestroySurface(dpy, pb);
+                pb = null;
+            }
+            if (ctx != null) {
+                EGL14.eglDestroyContext(dpy, ctx);
+                ctx = null;
+            }
+            EGL14.eglReleaseThread();
+            EGL14.eglTerminate(dpy);
+            dpy = null;
+            log("released");
+        } catch (Throwable t) {
+            Log.e(TAG, "releaseAll", t);
+        }
+    }
+}

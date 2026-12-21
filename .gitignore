@@ -1,0 +1,20 @@
+# 临时截图 / 原始帧（根目录调试产物）
+/tmp_*
+*.raw
+/c0.png
+/cur.png
+/g[0-9].png
+/home.png
+
+# 环境 / 沙箱产物（非项目内容）
+/%SystemDrive%/
+/.acl-reports/
+/tmp/
+
+# 构建产物
+/probe/out/
+*.class
+*.idsig
+
+# 设备安装路径记录（仅本机参考）
+/.tools/apkpath.txt

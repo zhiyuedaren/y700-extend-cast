@@ -1,0 +1,840 @@
+package com.y700.probe;
+
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Method;
+
+/**
+ * Y700 扩展投送 root 守护进程（由 KernelSU 模块 service.sh 开机启动）。
+ *
+ * 读取 App 私有目录 FIFO（/data/user/0/com.y700.probe/files/inj.fifo），文本行协议：
+ *   id <vdId>                     设置当前虚拟屏 displayId（<=0 清除）
+ *   mt <action> <idx> <dt> <et> <n> <x> <y> <pid> ...   多指触控（坐标即虚拟屏坐标）
+ *   key <keycode> [meta]          向虚拟屏注入按键
+ *   txt <base64>                  向虚拟屏注入文本（KeyCharacterMap，英文/数字/符号）
+ *   am <args>                     异步执行 am start --display <vd> --windowingMode 1 <args>
+ *   am0 <args>                    异步执行 am start --display 0 <args>
+ *   tprof <n>                     触控注入时延画像（0 同步 / 1 异步 / 2 异步+新时间戳）
+ *   q / 未知指令                   忽略（守护进程常驻，不退出）
+ */
+public class Injector {
+    static final String TAG = "Y700Injector";
+    static final String DEFAULT_FIFO = "/data/user/0/com.y700.probe/files/inj.fifo";
+
+    static Object im;
+    static Method inject;
+    static Method setDisplayId;
+    static volatile int displayId = -1;
+
+    // 投送期间临时切到 AOSP 键盘：ZUI 默认的微信输入法(手写 HLD 服务)会吞掉虚拟屏上注入键事件的
+    // ACTION_DOWN，导致 EditText 收不到字符（实测切到 LatinIME 后 txt/key 全部正常）。
+    static final Object IME_LOCK = new Object();
+    static final String IME_BACKUP = "/data/local/tmp/y700_ime_backup";
+    static final String SAFE_IME = "com.android.inputmethod.latin/.LatinIME";
+    static volatile boolean imeSwitched = false;
+
+    static void log(String s) {
+        Log.i(TAG, s);
+        System.out.println(s);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String fifoPath = args.length > 0 ? args[0] : DEFAULT_FIFO;
+        try {
+            Class<?> imCls = Class.forName("android.hardware.input.InputManagerGlobal");
+            Method getInst = imCls.getDeclaredMethod("getInstance");
+            getInst.setAccessible(true);
+            im = getInst.invoke(null);
+            inject = imCls.getDeclaredMethod("injectInputEvent", InputEvent.class, int.class);
+            inject.setAccessible(true);
+            setDisplayId = InputEvent.class.getDeclaredMethod("setDisplayId", int.class);
+            setDisplayId.setAccessible(true);
+        } catch (Throwable t) {
+            log("init reflect fail: " + t);
+        }
+
+        log("daemon started pid=" + android.os.Process.myPid() + " waiting fifo " + fifoPath);
+        imeRecoverLeftover();
+        svcRegister();
+        File f = new File(fifoPath);
+        while (true) {
+            if (!f.exists()) {
+                Thread.sleep(500);
+                continue;
+            }
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(f)))) {
+                log("fifo opened");
+                String line;
+                while ((line = br.readLine()) != null) {
+                    try {
+                        handle(line.trim());
+                    } catch (Throwable t) {
+                        log("cmd err: " + t + " line=" + line);
+                    }
+                }
+                log("fifo closed");
+                imeOff();
+            } catch (Throwable t) {
+                log("fifo err: " + t);
+            }
+            Thread.sleep(150);
+        }
+    }
+
+    static boolean inj(InputEvent ev) throws Exception {
+        return injMode(ev, 0);
+    }
+
+    static boolean injMode(InputEvent ev, int mode) throws Exception {
+        if (inject == null) return false;
+        int d = displayId;
+        setDisplayId.invoke(ev, d);
+        Object r = inject.invoke(im, ev, mode);
+        return Boolean.TRUE.equals(r);
+    }
+
+    /** 上一次同步注入耗时过长（目标窗口暂无输入焦点，dispatcher 会等 5s 超时）的截止时间。 */
+    static volatile long slowUntil = 0;
+
+    /**
+     * 键盘类事件注入：正常走同步（保证顺序与送达）；
+     * 一旦发现同步注入耗时 >400ms，说明虚拟屏窗口还没拿到输入焦点，
+     * 接下来 2 秒改用异步注入，避免每个按键卡 5 秒。
+     */
+    static boolean injSmart(InputEvent ev) throws Exception {
+        long now = SystemClock.uptimeMillis();
+        if (now < slowUntil) {
+            return injMode(ev, 0);
+        }
+        long t0 = SystemClock.uptimeMillis();
+        boolean r = injMode(ev, 1);
+        long cost = SystemClock.uptimeMillis() - t0;
+        if (cost > 400) {
+            slowUntil = SystemClock.uptimeMillis() + 2000;
+            log("inj slow " + cost + "ms (no input focus?) -> async for 2s");
+        }
+        return r;
+    }
+
+    static void handle(String line) throws Exception {
+        if (line.isEmpty()) return;
+        String[] p = line.split("\\s+");
+        String cmd = p[0];
+        if (cmd.equals("q")) {
+            return;
+        } else if (cmd.equals("id") && p.length >= 2) {
+            displayId = Integer.parseInt(p[1]);
+            log("display=" + displayId);
+        } else if (cmd.equals("mm") && p.length >= 3) {
+            mouseHover(Float.parseFloat(p[1]), Float.parseFloat(p[2]));
+        } else if (cmd.equals("mc") && p.length >= 3) {
+            mouseClick(Float.parseFloat(p[1]), Float.parseFloat(p[2]));
+        } else if (cmd.equals("ms") && p.length >= 4) {
+            mouseScroll(Float.parseFloat(p[1]), Float.parseFloat(p[2]),
+                    Float.parseFloat(p[3]), p.length >= 5 ? Float.parseFloat(p[4]) : 0f);
+        } else if (cmd.equals("mt")) {
+            handleTouch(p);
+        } else if (cmd.equals("tprof") && p.length >= 2) {
+            touchProfile = Integer.parseInt(p[1]);
+            log("touchProfile=" + touchProfile);
+        } else if (cmd.equals("tstat")) {
+            log("touchProfile=" + touchProfile + " moves=" + moveCount);
+            moveCount = 0;
+        } else if (cmd.equals("key") && p.length >= 2) {
+            int code = Integer.parseInt(p[1]);
+            int meta = p.length >= 3 ? Integer.parseInt(p[2]) : 0;
+            long now = SystemClock.uptimeMillis();
+            KeyEvent d = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta,
+                    0, 0, 0, InputDevice.SOURCE_KEYBOARD);
+            KeyEvent u = new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta,
+                    0, 0, 0, InputDevice.SOURCE_KEYBOARD);
+            boolean r1 = injSmart(d);
+            boolean r2 = injSmart(u);
+            log("key " + code + " disp=" + displayId + " r=" + r1 + "/" + r2);
+        } else if (cmd.equals("txt") && p.length >= 2) {
+            String text = new String(android.util.Base64.decode(p[1], android.util.Base64.NO_WRAP), "UTF-8");
+            KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+            int sent = 0, okc = 0;
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                KeyEvent[] evs = kcm.getEvents(new char[]{c});
+                if (evs == null) {
+                    log("txt no key for U+" + Integer.toHexString(c));
+                    continue;
+                }
+                for (KeyEvent k : evs) {
+                    long now = SystemClock.uptimeMillis();
+                    KeyEvent ev = new KeyEvent(now, now, k.getAction(), k.getKeyCode(), 0,
+                            k.getMetaState(), 0, 0, 0, InputDevice.SOURCE_KEYBOARD);
+                    boolean ok = injSmart(ev);
+                    if (ok) okc++;
+                    sent++;
+                    log("txt ev action=" + k.getAction() + " code=" + k.getKeyCode() + " meta="
+                            + k.getMetaState() + " r=" + ok);
+                }
+            }
+            log("txt len=" + text.length() + " sent=" + sent + " ok=" + okc);
+        } else if (cmd.equals("am") && line.length() > 3) {
+            final String rest = line.substring(3).trim();
+            final int d = displayId;
+            if (d <= 0) {
+                log("am ignored (no vd id)");
+                return;
+            }
+            runAmAsync("/system/bin/am start --display " + d + " --windowingMode 1 " + rest);
+        } else if (cmd.equals("am0") && line.length() > 4) {
+            final String rest = line.substring(4).trim();
+            runAmAsync("/system/bin/am start --display 0 " + rest);
+        } else if (cmd.equals("vd_clean") && p.length >= 2) {
+            vdClean(Integer.parseInt(p[1]));
+        } else if (cmd.equals("tlist")) {
+            taskList();
+        } else if (cmd.equals("tmove") && p.length >= 3) {
+            taskMove(Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+        } else if (cmd.equals("vdtest") && p.length >= 4) {
+            vdTestCreate(Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]));
+        } else if (cmd.equals("vdtest_off")) {
+            vdTestRelease();
+        } else if (cmd.equals("svc_test")) {
+            svcTest();
+        } else if (cmd.equals("need_binder")) {
+            handover();
+        } else if (cmd.equals("ime_on")) {
+            imeOn();
+        } else if (cmd.equals("ime_off")) {
+            imeOff();
+        } else {
+            log("unknown cmd: " + line);
+        }
+    }
+
+    static String shOut(String cmd) {
+        try {
+            Process pr = new ProcessBuilder("/system/bin/sh", "-c", cmd)
+                    .redirectErrorStream(true).start();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader out = new BufferedReader(
+                    new InputStreamReader(pr.getInputStream()))) {
+                String o;
+                while ((o = out.readLine()) != null) sb.append(o).append('\n');
+            }
+            pr.waitFor();
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    static String readImeBackup() {
+        try (FileInputStream in = new FileInputStream(IME_BACKUP)) {
+            byte[] buf = new byte[256];
+            int n = in.read(buf);
+            return n <= 0 ? "" : new String(buf, 0, n, "UTF-8").trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    static void imeOn() {
+        synchronized (IME_LOCK) {
+            if (imeSwitched) return;
+            try {
+                String cur = shOut("/system/bin/settings get secure default_input_method");
+                if (cur == null) cur = "";
+                if (cur.equals(SAFE_IME)) {
+                    log("ime already safe");
+                    return;
+                }
+                String list = shOut("/system/bin/ime list -s");
+                if (!list.contains(SAFE_IME)) {
+                    log("ime safe unavailable list=" + list.replace('\n', ','));
+                    return;
+                }
+                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(IME_BACKUP)) {
+                    fo.write(cur.getBytes("UTF-8"));
+                }
+                String r = shOut("/system/bin/ime set " + SAFE_IME);
+                imeSwitched = true;
+                log("ime on from='" + cur + "' -> " + SAFE_IME + " " + r);
+            } catch (Throwable t) {
+                log("ime on err " + t);
+            }
+        }
+    }
+
+    static void imeOff() {
+        synchronized (IME_LOCK) {
+            if (!imeSwitched) return;
+            imeSwitched = false;
+            try {
+                String orig = readImeBackup();
+                new File(IME_BACKUP).delete();
+                if (!orig.isEmpty() && !orig.equals("null")) {
+                    String r = shOut("/system/bin/ime set " + orig);
+                    log("ime off -> " + orig + " " + r);
+                } else {
+                    log("ime off no backup");
+                }
+            } catch (Throwable t) {
+                log("ime off err " + t);
+            }
+        }
+    }
+
+    /** 守护进程重启时若发现上次崩溃遗留的 IME 备份，恢复用户原输入法。 */
+    static void imeRecoverLeftover() {
+        File f = new File(IME_BACKUP);
+        if (!f.exists()) return;
+        String orig = readImeBackup();
+        f.delete();
+        if (!orig.isEmpty() && !orig.equals("null")) {
+            String r = shOut("/system/bin/ime set " + orig);
+            log("ime recovered -> " + orig + " " + r);
+        } else {
+            log("ime leftover empty");
+        }
+    }
+
+    static void handleTouch(String[] p) throws Exception {        if (displayId <= 0) return;
+        // mt <action> <idx> <dt> <et> <n> <x> <y> <pid> ...
+        int masked = Integer.parseInt(p[1]);
+        int idx = Integer.parseInt(p[2]);
+        long downTime = Long.parseLong(p[3]);
+        long eventTime = Long.parseLong(p[4]);
+        int n = Integer.parseInt(p[5]);
+        if (n <= 0 || n > 10 || p.length < 6 + n * 3) return;
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
+        for (int i = 0; i < n; i++) {
+            int o = 6 + i * 3;
+            MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
+            pp.id = Integer.parseInt(p[o + 2]);
+            pp.toolType = MotionEvent.TOOL_TYPE_FINGER;
+            props[i] = pp;
+            MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
+            pc.x = Float.parseFloat(p[o]);
+            pc.y = Float.parseFloat(p[o + 1]);
+            pc.pressure = 1f;
+            pc.size = 1f;
+            coords[i] = pc;
+        }
+        int action = masked | (idx << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+        // 时延画像：
+        // 0 = 同步注入 + 原始事件时间（现状）
+        // 1 = 异步注入 + 原始事件时间
+        // 2 = 异步注入 + 事件时间改为注入时刻（去掉管线积压造成的"事件很旧"的错觉）
+        // 3 = DOWN/UP 同步、MOVE 异步 + 事件时间改为注入时刻
+        long now = SystemClock.uptimeMillis();
+        long age = now - eventTime;
+        int imode;
+        boolean freshTime = false;
+        switch (touchProfile) {
+            case 1: imode = 1; break;
+            case 2: imode = 1; freshTime = true; break;
+            case 3: imode = (masked == MotionEvent.ACTION_MOVE) ? 1 : 0; freshTime = true; break;
+            default: imode = 0; break;
+        }
+        long et = freshTime ? now : eventTime;
+        MotionEvent ev = MotionEvent.obtain(downTime, et, action, n, props, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        long t0 = SystemClock.uptimeMillis();
+        boolean r = injMode(ev, imode);
+        long cost = SystemClock.uptimeMillis() - t0;
+        ev.recycle();
+        if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP
+                || masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP) {
+            log("mt act=" + masked + " idx=" + idx + " n=" + n + " x0=" + p[6] + " y0=" + p[7]
+                    + " disp=" + displayId + " r=" + r
+                    + " age=" + age + "ms inj=" + cost + "ms mode=" + imode + " prof=" + touchProfile);
+        }
+    }
+
+    /** 触控注入时延画像（可用 tprof 命令热切换）。默认 2 = 异步注入 + 事件时间取注入时刻。 */
+    static volatile int touchProfile = 2;
+    static volatile int moveCount = 0;
+
+    static MotionEvent mouseEvent(long downTime, long eventTime, int action, int buttonState,
+                                  float x, float y, float vScroll, float hScroll) {
+        MotionEvent.PointerProperties pp = new MotionEvent.PointerProperties();
+        pp.id = 0;
+        pp.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords pc = new MotionEvent.PointerCoords();
+        pc.x = x;
+        pc.y = y;
+        pc.pressure = 1f;
+        pc.size = 1f;
+        if (action == MotionEvent.ACTION_SCROLL) {
+            pc.setAxisValue(MotionEvent.AXIS_VSCROLL, vScroll);
+            pc.setAxisValue(MotionEvent.AXIS_HSCROLL, hScroll);
+        }
+        return MotionEvent.obtain(downTime, eventTime, action, 1,
+                new MotionEvent.PointerProperties[]{pp}, new MotionEvent.PointerCoords[]{pc},
+                0, buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+    }
+
+    static void mouseHover(float x, float y) {
+        if (displayId <= 0) return;
+        long now = SystemClock.uptimeMillis();
+        MotionEvent ev = mouseEvent(now, now, MotionEvent.ACTION_HOVER_MOVE, 0, x, y, 0, 0);
+        try {
+            inj(ev);
+        } catch (Throwable t) {
+            log("mm err " + t);
+        }
+        ev.recycle();
+    }
+
+    static void mouseClick(float x, float y) {
+        if (displayId <= 0) return;
+        long now = SystemClock.uptimeMillis();
+        MotionEvent h = mouseEvent(now, now, MotionEvent.ACTION_HOVER_MOVE, 0, x, y, 0, 0);
+        MotionEvent d = mouseEvent(now, now, MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY, x, y, 0, 0);
+        try {
+            inj(h);
+            boolean r1 = inj(d);
+            SystemClock.sleep(18);
+            long t2 = SystemClock.uptimeMillis();
+            MotionEvent u = mouseEvent(now, t2, MotionEvent.ACTION_UP, 0, x, y, 0, 0);
+            boolean r2 = inj(u);
+            u.recycle();
+            log("mouse click " + x + "," + y + " disp=" + displayId + " r=" + r1 + "/" + r2);
+        } catch (Throwable t) {
+            log("mc err " + t);
+        }
+        h.recycle();
+        d.recycle();
+    }
+
+    static void mouseScroll(float x, float y, float v, float hscroll) {
+        if (displayId <= 0) return;
+        long now = SystemClock.uptimeMillis();
+        MotionEvent ev = mouseEvent(now, now, MotionEvent.ACTION_SCROLL, 0, x, y, v, hscroll);
+        try {
+            boolean r = inj(ev);
+            log("mouse scroll v=" + v + " h=" + hscroll + " r=" + r);
+        } catch (Throwable t) {
+            log("ms err " + t);
+        }
+        ev.recycle();
+    }
+
+    /**
+     * 清理指定 display 上的全部 Task（虚拟屏销毁前调用）。
+     * 反射 IActivityTaskManager.getTasks / removeTask，只动 displayId == vd 的任务。
+     */
+    static void vdClean(final int vd) {
+        new Thread(() -> {
+            try {
+                Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
+                java.lang.reflect.Method gs = atmCls.getDeclaredMethod("getService");
+                gs.setAccessible(true);
+                Object svc = gs.invoke(null);
+                if (svc == null) {
+                    log("vd_clean no service");
+                    return;
+                }
+                java.lang.reflect.Method gt = null;
+                java.util.List<?> res = null;
+                for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+                    if ("getAllRootTaskInfosOnDisplay".equals(m.getName())
+                            && m.getParameterTypes().length == 1) {
+                        gt = m;
+                        break;
+                    }
+                }
+                if (gt != null) {
+                    Object r = gt.invoke(svc, vd);
+                    if (r instanceof java.util.List) res = (java.util.List<?>) r;
+                }
+                if (res == null) {
+                    for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+                        if ("getTasks".equals(m.getName()) && m.getParameterTypes().length == 4) {
+                            gt = m;
+                            break;
+                        }
+                    }
+                    if (gt == null) {
+                        StringBuilder sb = new StringBuilder("vd_clean no getTasks svc="
+                                + svc.getClass().getName() + " methods=");
+                        for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+                            if (m.getName().toLowerCase().contains("task")) sb.append(m.getName())
+                                    .append('/').append(m.getParameterTypes().length).append(' ');
+                        }
+                        log(sb.toString());
+                        return;
+                    }
+                    Object r = gt.invoke(svc, 200, false, false, vd);
+                    if (r instanceof java.util.List) res = (java.util.List<?>) r;
+                }
+                if (res == null) {
+                    log("vd_clean bad result");
+                    return;
+                }
+                java.lang.reflect.Method rm = null;
+                for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+                    if ("removeTask".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                        rm = m;
+                        break;
+                    }
+                }
+                if (rm == null) {
+                    log("vd_clean no removeTask");
+                    return;
+                }
+                int n = 0;
+                for (Object t : res) {
+                    int tid = taskIdOf(t);
+                    if (tid <= 0) continue;
+                    try {
+                        rm.invoke(svc, tid);
+                        n++;
+                        log("vd_clean removed task=" + tid);
+                    } catch (Throwable e) {
+                        log("vd_clean remove err task=" + tid + " " + e);
+                    }
+                }
+                log("vd_clean done vd=" + vd + " removed=" + n);
+            } catch (Throwable t) {
+                log("vd_clean err " + t);
+            }
+        }, "vd-clean").start();
+    }
+
+    static int taskIdOf(Object t) {
+        Class<?> c = t.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField("taskId");
+                f.setAccessible(true);
+                return f.getInt(t);
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable e) {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    static Object atmService() throws Exception {
+        Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
+        java.lang.reflect.Method gs = atmCls.getDeclaredMethod("getService");
+        gs.setAccessible(true);
+        return gs.invoke(null);
+    }
+
+    static java.lang.reflect.Method findMethod(Object svc, String name, int argc) {
+        for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+            if (name.equals(m.getName()) && m.getParameterTypes().length == argc) return m;
+        }
+        return null;
+    }
+
+    static Object fieldOf(Object t, String name) {
+        Class<?> c = t.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(t);
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    static android.hardware.display.VirtualDisplay vdTest;
+    static android.media.ImageReader vdTestReader;
+
+    /** VIRTUAL_DISPLAY_FLAG_TRUSTED（@hide，值为 0x400）：只有 root/system 能用。 */
+    static final int VIRTUAL_DISPLAY_FLAG_TRUSTED = 0x400;
+
+    static android.content.Context systemContext() throws Exception {
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        java.lang.reflect.Method sm = at.getDeclaredMethod("systemMain");
+        sm.setAccessible(true);
+        Object th = sm.invoke(null);
+        java.lang.reflect.Method gc = at.getDeclaredMethod("getSystemContext");
+        gc.setAccessible(true);
+        return (android.content.Context) gc.invoke(th);
+    }
+
+    static String rootCause(Throwable t) {
+        Throwable c = t;
+        while (c.getCause() != null) c = c.getCause();
+        return c.toString();
+    }
+
+    /**
+     * 验证用：由 root 进程创建「受信任」虚拟屏（TRUSTED），内容画到 ImageReader。
+     * 受信任屏允许第三方 App 内部 startActivity 留在本屏（实测不受信任屏会被丢回 display 0）。
+     */
+    static void vdTestCreate(int w, int h, int dpi) {
+        try {
+            if (android.os.Looper.myLooper() == null) {
+                android.os.Looper.prepare();
+            }
+            android.content.Context ctx = null;
+            try {
+                ctx = systemContext();
+            } catch (Throwable t) {
+                log("vdtest systemContext err " + rootCause(t));
+            }
+            if (ctx == null) {
+                // 退路：直接走 IDisplayManager binder
+                Class<?> smCls = Class.forName("android.os.ServiceManager");
+                android.os.IBinder b = (android.os.IBinder) smCls
+                        .getMethod("getService", String.class).invoke(null, "display");
+                Class<?> stub = Class.forName("android.hardware.display.IDisplayManager$Stub");
+                Object idm = stub.getMethod("asInterface", android.os.IBinder.class).invoke(null, b);
+                StringBuilder sb = new StringBuilder("vdtest idm=" + idm.getClass().getName() + " ");
+                for (java.lang.reflect.Method m : idm.getClass().getMethods()) {
+                    if (m.getName().toLowerCase().contains("virtualdisplay")) {
+                        sb.append(m.getName()).append('(');
+                        for (Class<?> p : m.getParameterTypes()) sb.append(p.getSimpleName()).append(',');
+                        sb.append(") ");
+                    }
+                }
+                log(sb.toString());
+                return;
+            }
+            android.hardware.display.DisplayManager dm =
+                    ctx.getSystemService(android.hardware.display.DisplayManager.class);
+            vdTestReader = android.media.ImageReader.newInstance(w, h,
+                    android.graphics.PixelFormat.RGBA_8888, 2);
+            int flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                    | VIRTUAL_DISPLAY_FLAG_TRUSTED;
+            vdTest = dm.createVirtualDisplay("y700-trusted", w, h, dpi,
+                    vdTestReader.getSurface(), flags);
+            if (vdTest == null) {
+                log("vdtest create null");
+                return;
+            }
+            log("vdtest created id=" + vdTest.getDisplay().getDisplayId() + " " + w + "x" + h
+                    + " dpi=" + dpi + " flags=" + flags);
+        } catch (Throwable t) {
+            log("vdtest err " + rootCause(t));
+        }
+    }
+
+    static void vdTestRelease() {
+        try {
+            if (vdTest != null) vdTest.release();
+            if (vdTestReader != null) vdTestReader.close();
+        } catch (Throwable t) {
+            log("vdtest off err " + t);
+        }
+        vdTest = null;
+        vdTestReader = null;
+        log("vdtest released");
+    }
+
+    /** 验证：守护进程能否用 ServiceManager.addService 注册自己的 Binder（SELinux 是否放行）。 */
+    static void svcTest() {
+        svcRegister();
+    }
+
+    static android.hardware.display.VirtualDisplay vd;
+    static android.content.Context sysCtx;
+
+    static android.content.Context ctx() throws Exception {
+        if (sysCtx == null) {
+            if (android.os.Looper.myLooper() == null) android.os.Looper.prepare();
+            sysCtx = systemContext();
+        }
+        return sysCtx;
+    }
+
+    /**
+     * 由 root 守护进程创建「受信任」虚拟屏。
+     * 调用方（App）通过 Binder 把渲染用 Surface 传进来；这里 clearCallingIdentity 后
+     * 以 root 身份创建，从而拿到 VIRTUAL_DISPLAY_FLAG_TRUSTED 权限。
+     */
+    static int createTrustedVd(android.view.Surface s, int w, int h, int dpi) throws Exception {
+        android.hardware.display.DisplayManager dm =
+                ctx().getSystemService(android.hardware.display.DisplayManager.class);
+        releaseVd();
+        // OWN_CONTENT_ONLY：受信任屏默认会镜像主屏（DisplayDevice mDisplayIdToMirror=0），
+        // 投送瞬间主屏内容（含预览 chrome）被镜像回 VD → 鬼影递归重叠。必须只呈现自身内容。
+        int flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                | android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                | VIRTUAL_DISPLAY_FLAG_TRUSTED;
+        vd = dm.createVirtualDisplay("y700-vd", w, h, dpi, s, flags);
+        if (vd == null) return -1;
+        int id = vd.getDisplay().getDisplayId();
+        log("vd created id=" + id + " " + w + "x" + h + " dpi=" + dpi + " flags=" + flags);
+        return id;
+    }
+
+    static void releaseVd() {
+        if (vd != null) {
+            try {
+                vd.release();
+            } catch (Throwable ignored) {
+            }
+            vd = null;
+            log("vd released");
+        }
+    }
+
+    /** 注册 Binder 服务 y700vd：code 1 = 创建受信任虚拟屏，code 2 = 释放。 */
+    static void svcRegister() {
+        try {
+            android.os.IBinder b = new android.os.Binder() {                @Override
+                protected boolean onTransact(int code, android.os.Parcel data,
+                        android.os.Parcel reply, int flags) {
+                    try {
+                        switch (code) {
+                            case 1: {
+                                data.enforceInterface("y700vd");
+                                android.view.Surface s = data.readParcelable(
+                                        android.view.Surface.class.getClassLoader());
+                                int w = data.readInt();
+                                int h = data.readInt();
+                                int dpi = data.readInt();
+                                long token = android.os.Binder.clearCallingIdentity();
+                                int id = -1;
+                                String err = null;
+                                try {
+                                    id = createTrustedVd(s, w, h, dpi);
+                                } catch (Throwable t) {
+                                    err = rootCause(t);
+                                    log("vd create err " + err);
+                                }
+                                android.os.Binder.restoreCallingIdentity(token);
+                                reply.writeNoException();
+                                reply.writeInt(id);
+                                reply.writeString(err);
+                                return true;
+                            }
+                            case 2: {
+                                data.enforceInterface("y700vd");
+                                long token = android.os.Binder.clearCallingIdentity();
+                                releaseVd();
+                                android.os.Binder.restoreCallingIdentity(token);
+                                reply.writeNoException();
+                                reply.writeInt(1);
+                                return true;
+                            }
+                            default:
+                                try {
+                                    return super.onTransact(code, data, reply, flags);
+                                } catch (android.os.RemoteException e) {
+                                    return false;
+                                }
+                        }
+                    } catch (Throwable t) {
+                        log("vd binder err " + rootCause(t));
+                        return false;
+                    }
+                }
+            };
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            java.lang.reflect.Method add = smCls.getDeclaredMethod("addService",
+                    String.class, android.os.IBinder.class);
+            add.setAccessible(true);
+            add.invoke(null, "y700vd", b);
+            svcBinder = b;
+            log("svc registered y700vd");
+        } catch (Throwable t) {
+            log("svc register err " + rootCause(t));
+        }
+    }
+
+    static android.os.IBinder svcBinder;
+
+    /** 把自己的 Binder 通过 App 的 ContentProvider 交给 App 进程（App 不能直接 getService）。 */
+    static void handover() {
+        try {
+            if (svcBinder == null) {
+                svcRegister();
+            }
+            if (svcBinder == null) {
+                log("handover no binder");
+                return;
+            }
+            android.os.Bundle extras = new android.os.Bundle();
+            extras.putBinder("binder", svcBinder);
+            android.content.Intent it = new android.content.Intent("com.y700.probe.HANDOVER");
+            it.setPackage("com.y700.probe");
+            it.putExtra("b", extras);
+            ctx().sendBroadcast(it);
+            log("handover sent");
+        } catch (Throwable t) {
+            log("handover err " + rootCause(t));
+        }
+    }
+
+    /** 诊断：打印所有 root task（taskId / displayId / 顶层 Activity）。 */    static void taskList() {
+        new Thread(() -> {
+            try {
+                Object svc = atmService();
+                java.lang.reflect.Method m = findMethod(svc, "getAllRootTaskInfos", 0);
+                if (m == null) {
+                    log("tlist no getAllRootTaskInfos");
+                    return;
+                }
+                Object r = m.invoke(svc);
+                if (!(r instanceof java.util.List)) {
+                    log("tlist bad result " + r);
+                    return;
+                }
+                for (Object t : (java.util.List<?>) r) {
+                    log("tlist task=" + taskIdOf(t) + " disp=" + fieldOf(t, "displayId")
+                            + " top=" + fieldOf(t, "topActivity") + " base=" + fieldOf(t, "baseIntent"));
+                }
+            } catch (Throwable t) {
+                log("tlist err " + t);
+            }
+        }, "tlist").start();
+    }
+
+    /** 把 root task 搬到指定 display（root 强搬，验证能否绕开 untrusted 限制）。 */
+    static void taskMove(final int tid, final int disp) {
+        new Thread(() -> {
+            try {
+                Object svc = atmService();
+                java.lang.reflect.Method m = findMethod(svc, "moveRootTaskToDisplay", 2);
+                if (m == null) {
+                    log("tmove no moveRootTaskToDisplay");
+                    return;
+                }
+                m.invoke(svc, tid, disp);
+                log("tmove ok task=" + tid + " -> disp=" + disp);
+            } catch (Throwable t) {
+                log("tmove err task=" + tid + " disp=" + disp + " " + t);
+            }
+        }, "tmove").start();
+    }
+
+    static void runAmAsync(final String cmd) {        log("exec " + cmd);
+        new Thread(() -> {
+            try {
+                Process pr = new ProcessBuilder("/system/bin/sh", "-c", cmd)
+                        .redirectErrorStream(true).start();
+                try (BufferedReader out = new BufferedReader(
+                        new InputStreamReader(pr.getInputStream()))) {
+                    String o;
+                    while ((o = out.readLine()) != null) log("am> " + o);
+                }
+                log("am rc=" + pr.waitFor());
+            } catch (Throwable t) {
+                log("am err " + t);
+            }
+        }, "am-exec").start();
+    }
+}
