@@ -112,7 +112,7 @@ public class AppPanel extends View {
     static final float SLOP = 18f;
     float downX, downY, downScroll;
     long downT;
-    boolean moved, longFired, downInSnack;
+    boolean moved, longFired, downInSnack, downInContent;
     int downKind, downIdx;
     static final int HIT_NONE = 0, HIT_APP = 1, HIT_PIN = 2, HIT_NAV_LIB = 3, HIT_NAV_RUN = 4, HIT_CAT = 5,
             HIT_TASK_OPEN = 6, HIT_TASK_STOP = 7, HIT_TASK_CARD = 8, HIT_ALLCLOSE = 9, HIT_SNACK = 10, HIT_CLOSE = 11;
@@ -122,7 +122,8 @@ public class AppPanel extends View {
     public AppPanel(Context c) {
         super(c);
         setBackground(null);
-        for (int i = 0; i < rCats.length; i++) rCats[i] = new RectF(22, 281 + i * 48, 234, 325 + i * 48);
+        // y=281 留给「全部」，六个具体分类从 y=329 开始，避免第一项与“全部”重叠出现重影
+        for (int i = 0; i < rCats.length; i++) rCats[i] = new RectF(22, 329 + i * 48, 234, 373 + i * 48);
     }
 
     public void setListener(Listener l) { listener = l; }
@@ -859,6 +860,9 @@ public class AppPanel extends View {
             }
             downKind = hitTest(x, y);
             downScroll = tab == 0 ? scrollLib : scrollTasks;
+            // 从应用卡片/任务卡片上起手也允许拖动列表；侧栏、右上按钮等不算滚动区域
+            downInContent = tab == 0 ? (x >= 296 && x <= 1560 && y >= 210 && y <= 980)
+                    : (x >= 296 && x <= 1560 && y >= 122 && y <= 800);
             if (downKind == HIT_TASK_CARD) {
                 h.postDelayed(longPressTask, 560);
             }
@@ -870,7 +874,7 @@ public class AppPanel extends View {
             if (!moved && (dx > SLOP || dy > SLOP)) {
                 moved = true; h.removeCallbacks(longPressTask);
             }
-            if (moved && downKind != HIT_APP && downKind != HIT_PIN && downKind != HIT_TASK_OPEN && downKind != HIT_TASK_STOP) {
+            if (moved && downInContent) {
                 float ns = downScroll + (downY - y);
                 if (tab == 0) { scrollLib = Math.max(0, Math.min(maxLib, ns)); }
                 else { scrollTasks = Math.max(0, Math.min(maxTasks, ns)); }
