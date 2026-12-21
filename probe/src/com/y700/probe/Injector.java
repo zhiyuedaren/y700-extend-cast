@@ -445,12 +445,16 @@ public class Injector {
             default: imode = 0; break;
         }
         long et = freshTime ? now : eventTime;
+        // deviceId 必须是 -1：这是真实输入/系统 input 注入使用的合法虚拟设备 id。
+        // 之前传 0 时普通原生控件能收到点击，但部分 Chromium WebView（如 Via）会忽略拖拽 MOVE，表现为页面滑不动。
         MotionEvent ev = MotionEvent.obtain(downTime, et, action, n, props, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                0, 0, 1f, 1f, -1, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         long t0 = SystemClock.uptimeMillis();
         boolean r = injMode(ev, imode);
         long cost = SystemClock.uptimeMillis() - t0;
         ev.recycle();
+        if (masked == MotionEvent.ACTION_DOWN) moveCount = 0;
+        if (masked == MotionEvent.ACTION_MOVE) moveCount++;
         if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP
                 || masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP) {
             log("mt act=" + masked + " idx=" + idx + " n=" + n + " x0=" + p[6] + " y0=" + p[7]
