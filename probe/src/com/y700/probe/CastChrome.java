@@ -162,11 +162,12 @@ public class CastChrome extends View {
         canvas.translate(offX, offY);
         canvas.scale(s, s);
 
-        // 顶部 / 底部渐变暗角：遮罩只压暗，不占用布局空间，视频在下方全屏铺满
+        // 16:9 视频从 y=102 铺到 y=1002（1600×900），顶部 0..102 是 HUD 专用石墨底；
+        // 顶部只轻压暗底带，底部暗角叠在视频下沿给控制台垫底，不占布局、不拉伸画面。
         Paint scrim = new Paint(Paint.ANTI_ALIAS_FLAG);
-        scrim.setShader(new LinearGradient(0, 0, 0, 190, new int[]{0xCC030807, 0x75030807, 0x00030807},
-                new float[]{0f, 0.46f, 1f}, Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, DW, 190, scrim);
+        scrim.setShader(new LinearGradient(0, 0, 0, 102, new int[]{0x99030807, 0x00030807},
+                new float[]{0f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRect(0, 0, DW, 102, scrim);
         scrim.setShader(new LinearGradient(0, DH - 240, 0, DH, new int[]{0x00030706, 0x85030706, 0xE6030706},
                 new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
         canvas.drawRect(0, DH - 240, DW, DH, scrim);

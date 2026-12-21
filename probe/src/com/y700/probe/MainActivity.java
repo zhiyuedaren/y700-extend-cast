@@ -17,6 +17,7 @@ import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -242,16 +243,57 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
     }
 
+    /**
+     * 预览严格保持 16:9、底部对齐：屏幕比 16:9 更高（Y700 是 16:10）时，
+     * 多出来的高度全部留给顶部 HUD，视频从 HUD 下沿一直铺到屏幕底边，
+     * 再由底部控制台半透明覆盖，绝不再把 16:9 缓冲拉伸成 16:10。
+     */
+    void fitPreview16x9() {
+        if (previewSv == null || castRoot == null) return;
+        int w = castRoot.getWidth(), h = castRoot.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int pw = w, ph = Math.round(w * 9f / 16f);
+        if (ph > h) {
+            ph = h;
+            pw = Math.round(h * 16f / 9f);
+        }
+        ViewGroup.LayoutParams raw = previewSv.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        int g = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        if (lp.width == pw && lp.height == ph && lp.gravity == g && lp.topMargin == 0 && lp.bottomMargin == 0) {
+            log("preview fit 16:9 ok " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+            return;
+        }
+        log("preview refit 16:9 " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+        lp.width = pw;
+        lp.height = ph;
+        lp.gravity = g;
+        lp.topMargin = 0;
+        lp.bottomMargin = 0;
+        previewSv.setLayoutParams(lp);
+        log("preview fit 16:9 " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+    }
+
     void buildCastView() {
         castRoot = new FrameLayout(this);
-        castRoot.setBackgroundColor(Color.BLACK);
+        castRoot.setBackgroundColor(U.PAGE);
 
         previewSv = new SurfaceView(this);
-        castRoot.addView(previewSv, new FrameLayout.LayoutParams(-1, -1));
-        // 预览只用低分辨率缓冲，交给合成器放大到屏幕：GPU 每帧少画约 4.5MP，
-        // 给我们自己的浮层（应用面板/键盘）让出算力，界面响应立刻变快。
+        DisplayMetrics rdm = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(rdm);
+        int initW = rdm.widthPixels, initH = rdm.heightPixels;
+        int initPh = Math.round(initW * 9f / 16f);
+        if (initPh > initH) {
+            initPh = initH;
+            initW = Math.round(initH * 16f / 9f);
+        }
+        castRoot.addView(previewSv, new FrameLayout.LayoutParams(initW, initPh, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        castRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitPreview16x9());
+        // 预览用精确 16:9 的低分辨率缓冲（1600×900），SurfaceView 也按 16:9 布局：
+        // 合成器只做等比放大，不产生任何纵向拉伸；电视/平板共用同一帧 16:9 画面。
         try {
-            previewSv.getHolder().setFixedSize(1600, 912);
+            previewSv.getHolder().setFixedSize(1600, 900);
         } catch (Throwable ignored) {
         }
         previewSv.setOnTouchListener(this::onPreviewTouch);
@@ -286,7 +328,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         chrome = new CastChrome(this);
         chrome.setListener(chromeListener);
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
-        // v0.4：预览全屏铺满到底，HUD / 控制台以半透明浮层叠在画面上，不再预留底部黑带
+        // v0.4：视频 16:9 底部对齐从 HUD 下沿铺到底边；控制台以半透明浮层叠在画面底部，不再预留底部黑带
 
         panel = new AppPanel(this);
         panel.setListener(panelListener);

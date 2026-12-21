@@ -396,7 +396,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     void render(EGLSurface s, int w, int h) {
         if (!EGL14.eglMakeCurrent(dpy, s, s, ctx)) return;
         GLES20.glViewport(0, 0, w, h);
-        GLES20.glClearColor(0.03f, 0.035f, 0.045f, 1f);
+        GLES20.glClearColor(0.039f, 0.059f, 0.055f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
         int vw = w, vh = (int) ((long) w * H / W);
