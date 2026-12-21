@@ -71,12 +71,29 @@ public class AppPanel extends View {
     static final int[] CAT_GLYPH_FG = {0xFFFFB39A, 0xFFF2C578, 0xFF7BEBC2, 0xFF9ACBF2, 0xFFCAB6F0, 0xFFA9B9B2};
     static final int[] CAT_GLYPH_BG = {0x26FF7A76, 0x24F2B866, 0x214ADEA8, 0x247DB7E8, 0x24B194EB, 0x12FFFFFF};
 
-    // 画布 1600×1002 按 s≈1.9 铺满平板物理屏后，字号只相当于约 0.69sp，整面板偏小；
-    // fp() 统一放大 FONT 倍，使正文接近 sp 字号、与首页一致。要调大小只改 FONT。
-    static final float FONT = 1.4f;
+    // 画布 1600×1002 按 s≈1.9 铺满平板物理屏（设计 px × 0.69 ≈ sp）。
+    // v0.6 字体比例：不再所有字号统一 ×1.4（会把标题和应用名一起吹大），改为按角色分级：
+    //  · 页面大标题 35→40（约28sp），保持主次分明；  · 统计大数字 26→32（约22sp）；
+    //  · 分组标题 17.5→22（约15sp）；              · 应用名/侧栏正文 14.5~15→19.4~20（约13.5sp）；
+    //  · 小字 11~13→15~17（约10.5~11.7sp），保证可读但不再抢视觉。
+    static float scaleFont(float size) {
+        if (size >= 35f) return 40f;
+        if (size >= 26f) return size * 1.23f;
+        if (size >= 24f) return size * 1.15f;
+        if (size >= 20f) return size * 1.12f;
+        if (size >= 18f) return size * 1.20f;
+        if (size >= 17.5f) return size * 1.26f;
+        if (size >= 17f) return size * 1.27f;
+        if (size >= 16f) return size * 1.25f;
+        if (size >= 15f) return size * 1.33f;
+        if (size >= 14f) return size * 1.34f;
+        if (size >= 13f) return size * 1.32f;
+        if (size >= 12f) return size * 1.30f;
+        return size * 1.36f;
+    }
 
     static TextPaint fp(float size, int color, android.graphics.Typeface tf) {
-        return U.text(size * FONT, color, tf);
+        return U.text(scaleFont(size), color, tf);
     }
 
     Listener listener;
@@ -399,10 +416,10 @@ public class AppPanel extends View {
         U.rr(c, 22, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
         U.rr(c, 132, y, 102, 82, 17, U.fill(0x12FFFFFF));
         U.rr(c, 132, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
-        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 36, y + 38, fp(26, 0xFFF2F7F4, U.BOLD));
-        c.drawText("运行任务", 36, y + 62, fp(12, COL_DIM, U.SANS));
-        c.drawText(String.valueOf(pinnedKeys.size()), 146, y + 38, fp(26, 0xFFF2F7F4, U.BOLD));
-        c.drawText("首页快捷方式", 146, y + 62, fp(12, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 35, y + 37, U.text(31, 0xFFF2F7F4, U.BOLD));
+        c.drawText("运行任务", 35, y + 61, U.text(14.5f, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(pinnedKeys.size()), 144, y + 37, U.text(31, 0xFFF2F7F4, U.BOLD));
+        c.drawText("首页快捷方式", 143, y + 61, U.text(14.5f, COL_DIM, U.SANS));
     }
 
     int[] vdResolution() {
