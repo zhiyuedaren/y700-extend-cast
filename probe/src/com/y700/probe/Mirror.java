@@ -19,6 +19,7 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.Locale;
 
 /**
  * 把 16:9 虚拟屏画面用 GPU 同帧输出到电视(TV Presentation Surface)与平板预览 SurfaceView。
@@ -63,7 +64,17 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     int pvCounter = 0;
     int frames = 0;
     long fpsT0;
-    long tvMs = 0, pvMs = 0;
+    // 逐帧统计（纳秒）：每秒输出帧间隔分位、长帧计数，以及电视/预览的渲染与交换耗时
+    static final int STAT_CAP = 256;
+    final long[] ivNs = new long[STAT_CAP];
+    final long[] sortedNs = new long[STAT_CAP];
+    int ivCount = 0;
+    long statLastNs = 0, statWinStartNs = 0;
+    long frameAvailNs = 0, statQueueNs = 0, statQueueMaxNs = 0;
+    long statTvNs = 0, statTvMaxNs = 0, statTvSwapNs = 0, statTvSwapMaxNs = 0;
+    long statPvNs = 0, statPvMaxNs = 0, statPvSwapNs = 0, statPvSwapMaxNs = 0;
+    long lastSwapNs = 0;
+    int statLong20 = 0, statLong34 = 0;
 
     public void setPreviewInterval(int n) {
         pvInterval = Math.max(1, n);
@@ -127,6 +138,8 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     void initGl() {
         try {
+            // 渲染线程提到显示优先级，减少 4K 双路合成被普通后台线程抢占造成的长帧
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
             dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
             int[] ver = new int[2];
             EGL14.eglInitialize(dpy, ver, 0, ver, 1);
@@ -265,7 +278,9 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     @Override
     public void onFrameAvailable(SurfaceTexture surfaceTexture) {
-        gh.post(() -> drawFrameInternal(true));
+        // 回调本来就派发在 glmirror 线程上，直接画，省掉一次 Handler 排队和每帧一个 lambda 分配
+        frameAvailNs = SystemClock.elapsedRealtimeNanos();
+        drawFrameInternal(true);
     }
 
     void drawFrame() {
@@ -274,34 +289,98 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     void drawFrameInternal(boolean update) {
         if (!running || dpy == null || st == null) return;
+        long nowNs = SystemClock.elapsedRealtimeNanos();
         try {
             if (!EGL14.eglMakeCurrent(dpy, pb, pb, ctx)) return;
             if (update) {
                 st.updateTexImage();
                 st.getTransformMatrix(mtx);
+                long q = nowNs - frameAvailNs;
+                if (frameAvailNs > 0 && q >= 0) {
+                    statQueueNs += q;
+                    if (q > statQueueMaxNs) statQueueMaxNs = q;
+                }
             }
-            long t1 = SystemClock.elapsedRealtime();
-            if (tvEgl != null && tvSurface != null && tvSurface.isValid()) render(tvEgl, tvW, tvH);
-            long t2 = SystemClock.elapsedRealtime();
+            // 先提交平板预览、再画电视：电视端 eglSwapBuffers 等缓冲/VSYNC 时不再拖住平板反馈
+            long t1 = SystemClock.elapsedRealtimeNanos();
             int iv = pvInterval;
             boolean doPv = pvEgl != null && pvSurface != null && pvSurface.isValid()
                     && (iv <= 1 || (pvCounter++ % iv) == 0);
-            if (doPv) render(pvEgl, pvW, pvH);
-            long t3 = SystemClock.elapsedRealtime();
-            tvMs += (t2 - t1);
-            pvMs += (t3 - t2);
-            frames++;
-            long now = SystemClock.elapsedRealtime();
-            if (frames == 1) fpsT0 = now;
-            if (now - fpsT0 >= 1000) {
-                fps = frames * 1000f / (now - fpsT0);
-                frames = 0;
-                fpsT0 = now;
-                log("fps=" + String.format("%.1f", fps)
-                        + " tv=" + String.format("%.1f", tvMs / 1000f) + "ms"
-                        + " pv=" + String.format("%.1f", pvMs / 1000f) + "ms");
-                tvMs = 0;
-                pvMs = 0;
+            if (doPv) {
+                render(pvEgl, pvW, pvH);
+                long d = SystemClock.elapsedRealtimeNanos() - t1;
+                if (update) {
+                    statPvNs += d;
+                    if (d > statPvMaxNs) statPvMaxNs = d;
+                    statPvSwapNs += lastSwapNs;
+                    if (lastSwapNs > statPvSwapMaxNs) statPvSwapMaxNs = lastSwapNs;
+                }
+            }
+            long t2 = SystemClock.elapsedRealtimeNanos();
+            if (tvEgl != null && tvSurface != null && tvSurface.isValid()) {
+                render(tvEgl, tvW, tvH);
+                long d = SystemClock.elapsedRealtimeNanos() - t2;
+                if (update) {
+                    statTvNs += d;
+                    if (d > statTvMaxNs) statTvMaxNs = d;
+                    statTvSwapNs += lastSwapNs;
+                    if (lastSwapNs > statTvSwapMaxNs) statTvSwapMaxNs = lastSwapNs;
+                }
+            }
+            if (update) {
+                frames++;
+                if (frames == 1) {
+                    fpsT0 = nowNs;
+                    statWinStartNs = nowNs;
+                    statLastNs = nowNs;
+                } else {
+                    long gap = nowNs - statLastNs;
+                    statLastNs = nowNs;
+                    if (ivCount < STAT_CAP) ivNs[ivCount++] = gap;
+                    if (gap > 20000000L) statLong20++;
+                    if (gap > 34000000L) statLong34++;
+                }
+                long win = nowNs - statWinStartNs;
+                if (frames > 1 && win >= 1000000000L) {
+                    int n = frames - 1;
+                    fps = n * 1000000000f / win;
+                    long sum = 0, max = 0;
+                    for (int i = 0; i < ivCount; i++) {
+                        long v = ivNs[i];
+                        sum += v;
+                        if (v > max) max = v;
+                    }
+                    System.arraycopy(ivNs, 0, sortedNs, 0, ivCount);
+                    java.util.Arrays.sort(sortedNs, 0, ivCount);
+                    long p50 = ivCount > 0 ? sortedNs[Math.min(ivCount - 1, (int) (ivCount * 0.50))] : 0;
+                    long p95 = ivCount > 0 ? sortedNs[Math.min(ivCount - 1, (int) (ivCount * 0.95))] : 0;
+                    log(String.format(Locale.US,
+                            "fps=%.1f n=%d ivAvg=%.2f p50=%.2f p95=%.2f max=%.2f >20ms=%d >34ms=%d"
+                                    + " qAvg=%.2f qMax=%.2f"
+                                    + " tvAvg=%.2f tvMax=%.2f tvSwapAvg=%.2f tvSwapMax=%.2f"
+                                    + " pvAvg=%.2f pvMax=%.2f pvSwapAvg=%.2f pvSwapMax=%.2f",
+                            fps, n, ivCount > 0 ? sum / 1000000f / ivCount : 0f,
+                            p50 / 1000000f, p95 / 1000000f, max / 1000000f, statLong20, statLong34,
+                            n > 0 ? statQueueNs / 1000000f / n : 0f, statQueueMaxNs / 1000000f,
+                            n > 0 ? statTvNs / 1000000f / n : 0f, statTvMaxNs / 1000000f,
+                            n > 0 ? statTvSwapNs / 1000000f / n : 0f, statTvSwapMaxNs / 1000000f,
+                            n > 0 ? statPvNs / 1000000f / n : 0f, statPvMaxNs / 1000000f,
+                            n > 0 ? statPvSwapNs / 1000000f / n : 0f, statPvSwapMaxNs / 1000000f));
+                    frames = 0;
+                    ivCount = 0;
+                    statLong20 = 0;
+                    statLong34 = 0;
+                    statQueueNs = 0;
+                    statQueueMaxNs = 0;
+                    statTvNs = 0;
+                    statTvMaxNs = 0;
+                    statTvSwapNs = 0;
+                    statTvSwapMaxNs = 0;
+                    statPvNs = 0;
+                    statPvMaxNs = 0;
+                    statPvSwapNs = 0;
+                    statPvSwapMaxNs = 0;
+                }
             }
         } catch (Throwable t) {
             Log.e(TAG, "drawFrame", t);
@@ -336,7 +415,9 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aTex);
+        long ts = SystemClock.elapsedRealtimeNanos();
         EGL14.eglSwapBuffers(dpy, s);
+        lastSwapNs = SystemClock.elapsedRealtimeNanos() - ts;
     }
 
     void releaseAll() {
