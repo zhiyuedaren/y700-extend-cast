@@ -58,6 +58,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     final float[] mtx = new float[16];
     volatile boolean running;
     volatile float fps = 0f;
+    volatile float renderMs = 0f;   // 最近一个统计窗口内单帧电视+预览渲染耗时（含交换缓冲）
     // 我们自己的浮层（应用面板/键盘）打开时，预览降到低帧率而不是完全停：
     // 停掉会让预览层变静止，反而触发"静止画面 → DPU 周期性垃圾帧"的闪屏。
     volatile int pvInterval = 1;   // 每 N 帧渲染一次预览，1 = 每帧
@@ -100,6 +101,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     public float getFps() {
         return fps;
+    }
+
+    public float getRenderMs() {
+        return renderMs;
     }
 
     public int getVdId() {
@@ -354,6 +359,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                     java.util.Arrays.sort(sortedNs, 0, ivCount);
                     long p50 = ivCount > 0 ? sortedNs[Math.min(ivCount - 1, (int) (ivCount * 0.50))] : 0;
                     long p95 = ivCount > 0 ? sortedNs[Math.min(ivCount - 1, (int) (ivCount * 0.95))] : 0;
+                    renderMs = n > 0 ? (statTvNs + statPvNs) / 1000000f / n : 0f;
                     log(String.format(Locale.US,
                             "fps=%.1f n=%d ivAvg=%.2f p50=%.2f p95=%.2f max=%.2f >20ms=%d >34ms=%d"
                                     + " qAvg=%.2f qMax=%.2f"

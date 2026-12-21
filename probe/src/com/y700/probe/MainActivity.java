@@ -17,7 +17,6 @@ import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -110,21 +109,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void refreshBeat() {
         setBeat(!casting && !isFinishing() && findExternal() != null);
-    }
-
-    void reserveChromeSpace() {
-        if (chrome == null || previewSv == null || castRoot == null) return;
-        int h = castRoot.getHeight();
-        if (h <= 0) return;
-        int barTop = chrome.barTopPx();
-        int margin = Math.max(0, h - barTop);
-        ViewGroup.LayoutParams raw = previewSv.getLayoutParams();
-        if (!(raw instanceof FrameLayout.LayoutParams)) return;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-        if (lp.bottomMargin != margin) {
-            lp.bottomMargin = margin;
-            previewSv.setLayoutParams(lp);
-        }
     }
 
     // ---------------- 闪屏对照实验（adb 可远程切换） ----------------
@@ -302,8 +286,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         chrome = new CastChrome(this);
         chrome.setListener(chromeListener);
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
-        // 预览区避开底部控制条：把投送窗口完整留在控制条上方，按钮才不会被遮住
-        castRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> reserveChromeSpace());
+        // v0.4：预览全屏铺满到底，HUD / 控制台以半透明浮层叠在画面上，不再预留底部黑带
 
         panel = new AppPanel(this);
         panel.setListener(panelListener);
@@ -392,7 +375,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         vdId = -1;
         panel.setVisibility(View.GONE);
         cursorView.clear();
-        chrome.setState(inputMode == 1, "正在准备虚拟屏…", "平板主屏未改动");
+        updateChrome();
         home.setVisibility(View.GONE);
         castRoot.setVisibility(View.VISIBLE);
         hideSystemBars();
@@ -486,23 +469,29 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     };
 
     void updateChrome() {
+        if (chrome == null) return;
+        Perf.sample(getApplicationContext());
+        int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
+        int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
+        String out = vw + "×" + vh;
+        String kind = vw >= 3840 ? "4K UHD" : (vw >= 2560 ? "QHD" : "FHD");
+        float hz = 60f;
         Display ext = findExternal();
-        String extRes = "外接未连接";
         if (ext != null) {
-            DisplayMetrics me = new DisplayMetrics();
-            ext.getRealMetrics(me);
-            extRes = "外接 " + me.widthPixels + "×" + me.heightPixels;
+            try {
+                if (ext.getMode() != null) hz = ext.getMode().getRefreshRate();
+            } catch (Throwable ignored) {
+            }
         }
-        String out = mirror != null ? (mirror.W + "×" + mirror.H)
-                : (resolutionIdx == 2 ? "3840×2160" : (resolutionIdx == 1 ? "1920×1080" : "2560×1440"));
+        if (hz < 1f) hz = 60f;
+        String sub = kind + " · " + Math.round(hz) + "Hz";
         float fps = mirror != null ? mirror.getFps() : 0f;
-        String info = extRes + " · 输出 " + out + " · " + (inputMode == 0 ? "触控已连接" : "触控板模式");
-        if (fps > 0.5f) info += String.format(Locale.US, " · %.0f fps", fps);
+        float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         Display d0 = getWindowManager().getDefaultDisplay();
         DisplayMetrics m0 = new DisplayMetrics();
         d0.getRealMetrics(m0);
-        String chip = "平板主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
-        chrome.setState(inputMode == 1, info, chip);
+        String chip = "主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
+        chrome.setState(inputMode == 1, out, sub, fps, renderMs, Perf.gpu, Perf.cpu, chip);
     }
 
     // ---------------- Mirror.Listener ----------------

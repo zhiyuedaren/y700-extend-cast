@@ -31,9 +31,9 @@ public class CursorView extends View {
     protected void onDraw(Canvas canvas) {
         if (x < 0 || y < 0) return;
         float r = 12 * d;
-        Paint ring = U.stroke(0xFFC9F43F, 2 * d);
+        Paint ring = U.stroke(U.JADE, 2 * d);
         ring.setShadowLayer(3 * d, 0, 0, 0x99000000);
         canvas.drawCircle(x, y, r, ring);
-        canvas.drawCircle(x, y, 4 * d, U.fill(0xFFC9F43F));
+        canvas.drawCircle(x, y, 4 * d, U.fill(U.JADE));
     }
 }

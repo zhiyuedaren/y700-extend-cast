@@ -231,8 +231,8 @@ public class AppPanel extends View {
         canvas.translate(offX, offY);
         canvas.scale(s, s);
 
-        canvas.drawRect(0, 0, 1080, 675, U.fill(0xB8060A0D));
-        U.card(canvas, panel.left, panel.top, panel.width(), panel.height(), 22, 0xFF171F28, 0xFF10161C);
+        canvas.drawRect(0, 0, 1080, 675, U.fill(0xB8050B09));
+        U.card(canvas, panel.left, panel.top, panel.width(), panel.height(), 22, 0xFF1A2622, 0xFF111A17);
         U.rr(canvas, panel.left, panel.top, panel.width(), panel.height(), 22, U.stroke(U.LINE2, 1.2f));
 
         // 标题 + tabs
@@ -246,7 +246,7 @@ public class AppPanel extends View {
         rClose.set(panel.right - 66, panel.top + 14, panel.right - 18, panel.top + 62);
         U.rr(canvas, rClose.left, rClose.top, rClose.width(), rClose.height(), 14, U.fill(0x14FFFFFF));
         U.rr(canvas, rClose.left, rClose.top, rClose.width(), rClose.height(), 14, U.stroke(U.LINE2, 1f));
-        Paint xp = U.stroke(0xFFC7D2DF, 2f);
+        Paint xp = U.stroke(0xFFD2DED8, 2f);
         xp.setStrokeCap(Paint.Cap.ROUND);
         canvas.drawLine(rClose.centerX() - 7, rClose.centerY() - 7, rClose.centerX() + 7, rClose.centerY() + 7, xp);
         canvas.drawLine(rClose.centerX() + 7, rClose.centerY() - 7, rClose.centerX() - 7, rClose.centerY() + 7, xp);
@@ -305,7 +305,7 @@ public class AppPanel extends View {
                 canvas.drawText(a.label.isEmpty() ? "?" : a.label.substring(0, 1), cx, cy + 6, it);
                 it.setTextAlign(Paint.Align.LEFT);
             }
-            TextPaint lp = U.text(12f, 0xFFD7E1EC, U.SANS);
+            TextPaint lp = U.text(12f, 0xFFE3EEE8, U.SANS);
             lp.setTextAlign(Paint.Align.CENTER);
             String lbl = a.label;
             if (lp.measureText(lbl) > cw - 12) {
@@ -326,7 +326,7 @@ public class AppPanel extends View {
             // 最近任务：右上角 ✕ 角标，提示长按可移除/关闭
             if (tab == 1) {
                 float bx = cx + cw * 0.30f, by = cy - iconSz * 0.42f;
-                canvas.drawCircle(bx, by, 7f, U.fill(0x66C9F43F));
+                canvas.drawCircle(bx, by, 7f, U.fill(0x664ADEA8));
                 TextPaint xt = U.text(10f, U.LIME_INK, U.BOLD);
                 xt.setTextAlign(Paint.Align.CENTER);
                 canvas.drawText("✕", bx, by + 4f, xt);
@@ -346,7 +346,7 @@ public class AppPanel extends View {
             float knobH = Math.max(28, trackH * gridH / contentH);
             float knobY = trackTop + (trackH - knobH) * (scrollY / maxScroll);
             U.rr(canvas, trackX - 2, trackTop, 4, trackH, 2, U.fill(0x14FFFFFF));
-            U.rr(canvas, trackX - 3, knobY, 6, knobH, 3, U.fill(0x66C9F43F));
+            U.rr(canvas, trackX - 3, knobY, 6, knobH, 3, U.fill(0x664ADEA8));
         }
 
         canvas.restore();
@@ -360,8 +360,8 @@ public class AppPanel extends View {
     }
 
     void drawTab(Canvas c, RectF r, String label, boolean on) {
-        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.fill(on ? 0x2EC9F43F : 0x0DFFFFFF));
-        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.stroke(on ? 0x8CC9F43F : U.LINE, 1f));
+        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.fill(on ? 0x2E4ADEA8 : 0x0DFFFFFF));
+        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.stroke(on ? 0x994ADEA8 : U.LINE, 1f));
         TextPaint p = U.text(13f, on ? U.LIME : U.DIM, on ? U.MED : U.SANS);
         p.setTextAlign(Paint.Align.CENTER);
         c.drawText(label, r.centerX(), r.top + 22, p);
@@ -371,7 +371,7 @@ public class AppPanel extends View {
     void drawPager(Canvas c, RectF r, String label, boolean enabled) {
         U.rr(c, r.left, r.top, r.width(), r.height(), 11, U.fill(enabled ? 0x14FFFFFF : 0x08FFFFFF));
         U.rr(c, r.left, r.top, r.width(), r.height(), 11, U.stroke(enabled ? U.LINE2 : 0x14FFFFFF, 1f));
-        TextPaint p = U.text(11.5f, enabled ? 0xFFD7E1EC : U.DIM2, U.MED);
+        TextPaint p = U.text(11.5f, enabled ? 0xFFE3EEE8 : U.DIM2, U.MED);
         p.setTextAlign(Paint.Align.CENTER);
         c.drawText(label, r.centerX(), r.centerY() + 4, p);
         p.setTextAlign(Paint.Align.LEFT);

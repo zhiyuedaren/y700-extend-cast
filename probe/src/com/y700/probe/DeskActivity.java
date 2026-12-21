@@ -202,19 +202,19 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         @Override
         protected void onDraw(Canvas canvas) {
             fit();
-            canvas.drawColor(0xFF0D1319);
+            canvas.drawColor(0xFF0A0F0E);
             canvas.save();
             canvas.translate(offX, offY);
             canvas.scale(s, s);
 
-            Paint bg = U.fill(0xFF121A20);
-            bg.setShader(new LinearGradient(0, 0, 1280, 720, 0xFF182420, 0xFF0D1319, Shader.TileMode.CLAMP));
+            Paint bg = U.fill(0xFF0E1614);
+            bg.setShader(new LinearGradient(0, 0, 1280, 720, 0xFF16231F, 0xFF0A0F0E, Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, 1280, 720, bg);
             Paint g1 = U.fill(0xFFFFFFFF);
-            g1.setShader(new RadialGradient(180, 0, 560, new int[]{0x2BC9F43F, 0x00C9F43F}, null, Shader.TileMode.CLAMP));
+            g1.setShader(new RadialGradient(180, 0, 560, new int[]{0x244ADEA8, 0x004ADEA8}, null, Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, 1280, 720, g1);
             Paint g2 = U.fill(0xFFFFFFFF);
-            g2.setShader(new RadialGradient(1180, 680, 520, new int[]{0x1A59A9FF, 0x0059A9FF}, null, Shader.TileMode.CLAMP));
+            g2.setShader(new RadialGradient(1180, 680, 520, new int[]{0x147DB7E8, 0x007DB7E8}, null, Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, 1280, 720, g2);
 
             Date now = new Date();
@@ -286,23 +286,23 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 float thumbW = Math.max(44f, trackW * 1280f / contentW);
                 float thumbX = trackX + (trackW - thumbW) * (scrollX / maxScrollX);
                 U.rr(canvas, trackX, trackY, trackW, 6f, 3f, U.fill(0x33FFFFFF));
-                U.rr(canvas, thumbX, trackY, thumbW, 6f, 3f, U.fill(0xB8C9F43F));
+                U.rr(canvas, thumbX, trackY, thumbW, 6f, 3f, U.fill(0xB84ADEA8));
             }
 
             // 底部提示与 dock
             String hint = "触控已回传 · 左右滑动查看更多应用 · 长按图标可移出首页";
-            TextPaint hp = U.text(14f, 0xFFD6F873, U.SANS);
+            TextPaint hp = U.text(14f, 0xFF8CEBC7, U.SANS);
             float hw = hp.measureText(hint) + 44;
-            U.rr(canvas, 640 - hw / 2, 560, hw, 42, 21, U.fill(0xB8090C10));
-            U.rr(canvas, 640 - hw / 2, 560, hw, 42, 21, U.stroke(0x59C9F43F, 1f));
+            U.rr(canvas, 640 - hw / 2, 560, hw, 42, 21, U.fill(0xB809100E));
+            U.rr(canvas, 640 - hw / 2, 560, hw, 42, 21, U.stroke(0x594ADEA8, 1f));
             hp.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(hint, 640, 587, hp);
             hp.setTextAlign(Paint.Align.LEFT);
 
-            String dock = "平板底部控制条 · 返回 / 主页 / 多任务 / 键盘 / 应用 / 断开";
-            TextPaint dp = U.text(13f, 0xFFAAB8C7, U.SANS);
+            String dock = "平板底部控制条 · 返回 / 主页 / 多任务 / 应用 / 直接触控 / 断开";
+            TextPaint dp = U.text(13f, 0xFFA8BAB0, U.SANS);
             float dw = dp.measureText(dock) + 44;
-            U.rr(canvas, 640 - dw / 2, 626, dw, 38, 19, U.fill(0x9E0A0E13));
+            U.rr(canvas, 640 - dw / 2, 626, dw, 38, 19, U.fill(0x9E09100E));
             U.rr(canvas, 640 - dw / 2, 626, dw, 38, 19, U.stroke(0x1AFFFFFF, 1f));
             dp.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(dock, 640, 651, dp);

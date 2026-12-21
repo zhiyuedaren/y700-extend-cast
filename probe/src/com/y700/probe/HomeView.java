@@ -45,16 +45,16 @@ public class HomeView extends View {
         pBoard = U.fill(U.BOARD);
         pGlow = U.fill(0xFFFFFFFF);
         pGlow.setShader(new RadialGradient(80, -40, 520,
-                new int[]{0x1AC9F43F, 0x00C9F43F}, null, Shader.TileMode.CLAMP));
+                new int[]{0x244ADEA8, 0x004ADEA8}, null, Shader.TileMode.CLAMP));
         pGlow2 = U.fill(0xFFFFFFFF);
         pGlow2.setShader(new RadialGradient(1010, 100, 480,
-                new int[]{0x1259A9FF, 0x0059A9FF}, null, Shader.TileMode.CLAMP));
+                new int[]{0x147DB7E8, 0x007DB7E8}, null, Shader.TileMode.CLAMP));
         pMark = U.fill(0xFFFFFFFF);
-        pMark.setShader(new LinearGradient(28, 24, 72, 68,
-                0xFFD9FF63, 0xFFA8D92A, Shader.TileMode.CLAMP));
+        pMark.setShader(new LinearGradient(28, 24, 72, 68, new int[]{0xFF78EDC3, 0xFF2BCB94},
+                null, Shader.TileMode.CLAMP));
         pStartGradient = U.fill(0xFFFFFFFF);
-        pStartGradient.setShader(new LinearGradient(0, 593, 0, 651,
-                0xFFD9FF63, 0xFFB6E52F, Shader.TileMode.CLAMP));
+        pStartGradient.setShader(new LinearGradient(28, 593, 585, 651,
+                new int[]{0xFF7AEFC6, 0xFF4ADEA8, 0xFF2BCB94}, new float[]{0f, 0.46f, 1f}, Shader.TileMode.CLAMP));
     }
 
     public HomeView(Context c) {
@@ -139,13 +139,13 @@ public class HomeView extends View {
         float w1 = U.chipWidth(chip1), w2 = U.chipWidth(chip2);
         float chipY = 24 + 9;
         U.chip(canvas, 1080 - 28 - w1, chipY, chip1,
-                externalConnected ? 0xFFB9E83A : U.AMBER,
-                externalConnected ? 0x1AC9F43F : 0x1AFFB648,
-                externalConnected ? 0x40C9F43F : 0x48FFB648);
+                externalConnected ? 0xFF8CEBC7 : U.AMBER,
+                externalConnected ? 0x1F4ADEA8 : 0x1FF2B866,
+                externalConnected ? 0x4D4ADEA8 : 0x4DF2B866);
         U.chip(canvas, 1080 - 28 - w1 - 10 - w2, chipY, chip2,
-                rootOk ? 0xFFB9E83A : U.AMBER,
-                rootOk ? 0x1AC9F43F : 0x1AFFB648,
-                rootOk ? 0x40C9F43F : 0x48FFB648);
+                rootOk ? 0xFF8CEBC7 : U.AMBER,
+                rootOk ? 0x1F4ADEA8 : 0x1FF2B866,
+                rootOk ? 0x4D4ADEA8 : 0x4DF2B866);
 
         // ---------------- 左列 ----------------
         float lx = 28, lw = 557;
@@ -153,11 +153,11 @@ public class HomeView extends View {
 
         // 卡片1：当前主屏
         float c1h = 184;
-        U.card(canvas, lx, top, lw, c1h, 18, 0xEB1A212A, 0xEB12181F);
+        U.card(canvas, lx, top, lw, c1h, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("当前主屏", lx + 18, top + 28, U.text(12f, U.DIM, U.SANS));
         String nativeChip = "16:10 原生 · 不修改";
         float nw = U.chipWidth(nativeChip);
-        U.chip(canvas, lx + lw - 18 - nw, top + 12, nativeChip, 0xFF9FB0C3, 0x1A8CA0B4, 0x338CA0B4);
+        U.chip(canvas, lx + lw - 18 - nw, top + 12, nativeChip, 0xFFA7B8C4, 0x148FA8A0, 0x338FA8A0);
 
         TextPaint numP = U.text(43f, U.TEXT, U.BOLD);
         float nx = lx + 18;
@@ -170,9 +170,9 @@ public class HomeView extends View {
         canvas.drawText(b, nx, top + 88, numP);
 
         float rx = lx + lw - 18 - 86, ry = top + 44;
-        U.rr(canvas, rx, ry, 86, 54, 9, U.fill(0x0FC9F43F));
-        U.rr(canvas, rx, ry, 86, 54, 9, U.stroke(0x8CC9F43F, 1.5f));
-        Paint dash = U.stroke(0x47C9F43F, 1f);
+        U.rr(canvas, rx, ry, 86, 54, 9, U.fill(0x144ADEA8));
+        U.rr(canvas, rx, ry, 86, 54, 9, U.stroke(0x804ADEA8, 1.5f));
+        Paint dash = U.stroke(0x664ADEA8, 1f);
         dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{4, 3}, 0));
         U.rr(canvas, rx + 7, ry + 7, 72, 40, 5, dash);
         TextPaint ratioT = U.text(13f, U.LIME, U.BOLD);
@@ -194,33 +194,33 @@ public class HomeView extends View {
             if (i > 0) canvas.drawLine(mx + 13, top + 122, mx + 13, top + 164, U.stroke(0x0DFFFFFF, 1f));
             canvas.drawText(meta[i][0], mx + (i > 0 ? 13 : 0), top + 134, U.text(10.5f, U.DIM2, U.SANS));
             canvas.drawText(meta[i][1], mx + (i > 0 ? 13 : 0), top + 153,
-                    U.text(12.5f, "good".equals(meta[i][2]) ? U.LIME : 0xFFDBE4EE, U.MED));
+                    U.text(12.5f, "good".equals(meta[i][2]) ? U.JADE : 0xFFE3EEE8, U.MED));
             mx += colW;
         }
 
         // 卡片2：外接显示器
         float c2y = top + c1h + 14;
         float c2h = 124;
-        U.card(canvas, lx, c2y, lw, c2h, 18, 0xEB1A212A, 0xEB12181F);
+        U.card(canvas, lx, c2y, lw, c2h, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("外接显示器", lx + 18, c2y + 28, U.text(12f, U.DIM, U.SANS));
         String extChip = externalConnected ? "16:9 · 扩展模式" : "等待连接";
         float ew = U.chipWidth(extChip);
         U.chip(canvas, lx + lw - 18 - ew, c2y + 12, extChip,
                 externalConnected ? U.LIME : U.AMBER,
-                externalConnected ? 0x1AC9F43F : 0x1AFFB648,
-                externalConnected ? 0x5CC9F43F : 0x48FFB648);
+                externalConnected ? 0x1F4ADEA8 : 0x1FF2B866,
+                externalConnected ? 0x4D4ADEA8 : 0x4DF2B866);
 
         // 外接缩略图（3×2 小格）
         float tx = lx + 18, ty = c2y + 42;
-        U.rr(canvas, tx, ty, 128, 72, 9, U.fill(0xFF0A0F14));
-        U.rr(canvas, tx, ty, 128, 72, 9, U.stroke(0x8CC9F43F, 1f));
+        U.rr(canvas, tx, ty, 128, 72, 9, U.fill(0xFF0B1512));
+        U.rr(canvas, tx, ty, 128, 72, 9, U.stroke(0x804ADEA8, 1f));
         for (int r = 0; r < 2; r++) {
             for (int c = 0; c < 3; c++) {
                 float bx = tx + 6 + c * 39, by = ty + 6 + r * 31;
-                Paint tp = U.fill(0xFF223018);
+                Paint tp = U.fill(0xFF162821);
                 tp.setStrokeWidth(1f);
                 U.rr(canvas, bx, by, 36, 28, 4, tp);
-                U.rr(canvas, bx, by, 36, 28, 4, U.stroke(0x38C9F43F, 1f));
+                U.rr(canvas, bx, by, 36, 28, 4, U.stroke(0x334ADEA8, 1f));
             }
         }
 
@@ -252,7 +252,7 @@ public class HomeView extends View {
 
         // 设置卡片
         float sh = 292;
-        U.card(canvas, rx0, 96, rw, sh, 18, 0xEB1A212A, 0xEB12181F);
+        U.card(canvas, rx0, 96, rw, sh, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("投送设置", rx0 + 18, 96 + 28, U.text(12f, U.DIM, U.SANS));
         TextPaint tiny = U.text(10f, U.DIM2, U.SANS);
         tiny.setTextAlign(Paint.Align.RIGHT);
@@ -283,19 +283,19 @@ public class HomeView extends View {
         float sw = 34, shh = 19;
         float swX = rx0 + rw - 18 - sw, swY = rowY + rowH * 2 + (rowH - shh) / 2f;
         if (keepAwake) {
-            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0x38C9F43F));
-            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0x8CC9F43F, 1f));
-            canvas.drawCircle(swX + sw - 10, swY + shh / 2, 6.5f, U.fill(U.LIME));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0x384ADEA8));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0x994ADEA8, 1f));
+            canvas.drawCircle(swX + sw - 10, swY + shh / 2, 6.5f, U.fill(U.JADE));
         } else {
-            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0xFF28323D));
-            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0xFF33404E, 1f));
-            canvas.drawCircle(swX + 10, swY + shh / 2, 6.5f, U.fill(0xFF8B98A8));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0xFF1F2B27));
+            U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(U.LINE2, 1f));
+            canvas.drawCircle(swX + 10, swY + shh / 2, 6.5f, U.fill(0xFF8FA49A));
         }
 
         // 说明卡片
         float ey = 96 + sh + 14;
         float eh = 651 - ey;
-        U.card(canvas, rx0, ey, rw, eh, 18, 0xEB1A212A, 0xEB12181F);
+        U.card(canvas, rx0, ey, rw, eh, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("投送时会发生什么", rx0 + 18, ey + 28, U.text(12f, U.DIM, U.SANS));
         tiny.setTextAlign(Paint.Align.RIGHT);
         canvas.drawText("3 步", rx0 + rw - 18, ey + 28, tiny);
@@ -308,13 +308,13 @@ public class HomeView extends View {
         };
         float sy = ey + 46;
         for (String[] st : steps) {
-            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.fill(0x1AC9F43F));
-            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.stroke(0x52C9F43F, 1f));
+            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.fill(0x1F4ADEA8));
+            U.rr(canvas, rx0 + 18, sy, 20, 20, 7, U.stroke(0x4D4ADEA8, 1f));
             TextPaint numT = U.text(11f, U.LIME, U.BOLD);
             numT.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(st[0], rx0 + 28, sy + 14, numT);
             numT.setTextAlign(Paint.Align.LEFT);
-            sy = drawWrapped(canvas, st[1], U.text(11.5f, 0xFFB9C6D4, U.SANS),
+            sy = drawWrapped(canvas, st[1], U.text(11.5f, 0xFFBCCBC4, U.SANS),
                     rx0 + 48, sy + 13, rw - 18 - 48, 17) + 12;
         }
 
@@ -330,20 +330,20 @@ public class HomeView extends View {
                                boolean selected, boolean recommended) {
         if (selected) {
             Paint p = U.fill(U.CARD);
-            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, 0x1FC9F43F, 0xF2141A21, Shader.TileMode.CLAMP));
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, 0x294ADEA8, 0xFF141D1A, Shader.TileMode.CLAMP));
             U.rr(c, r.left, r.top, r.width(), r.height(), 14, p);
-            U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.stroke(0xBFC9F43F, 1.5f));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.stroke(0x994ADEA8, 1.5f));
         } else {
             U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.fill(U.CARD));
             U.rr(c, r.left, r.top, r.width(), r.height(), 14, U.stroke(U.LINE, 1f));
         }
-        c.drawText(title, r.left + 12, r.top + 37, U.text(18f, selected ? U.TEXT : 0xFFDBE4EE, U.BOLD));
-        c.drawText(sub, r.left + 12, r.top + 56, U.text(10f, selected ? 0xFFB9C6D4 : U.DIM2, U.SANS));
+        c.drawText(title, r.left + 12, r.top + 37, U.text(18f, selected ? U.TEXT : 0xFFE3EEE8, U.BOLD));
+        c.drawText(sub, r.left + 12, r.top + 56, U.text(10f, selected ? 0xFFB7C4BE : U.DIM2, U.SANS));
         if (tag != null) {
             TextPaint tt = U.text(9f, selected ? U.LIME_INK : U.LIME, U.BOLD);
             float tw = tt.measureText(tag) + 12;
             float tx = r.right - 9 - tw, ty = r.top + 9;
-            U.rr(c, tx, ty, tw, 16, 8, U.fill(selected ? U.LIME : 0x24C9F43F));
+            U.rr(c, tx, ty, tw, 16, 8, U.fill(selected ? U.JADE : 0x294ADEA8));
             tt.setTextAlign(Paint.Align.CENTER);
             c.drawText(tag, tx + tw / 2, ty + 12, tt);
             tt.setTextAlign(Paint.Align.LEFT);

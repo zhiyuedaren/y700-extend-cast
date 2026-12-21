@@ -12,21 +12,26 @@ import android.text.TextPaint;
 
 /** 绘制常量与工具（设计单位：1080×675）。 */
 final class U {
-    static final int PAGE = 0xFF07090C;
-    static final int BOARD = 0xFF0E1217;
-    static final int CARD = 0xFF141A21;
-    static final int CARD2 = 0xFF19212A;
-    static final int LINE = 0xFF232C37;
-    static final int LINE2 = 0xFF2E3946;
-    static final int TEXT = 0xFFEEF2F6;
-    static final int DIM = 0xFF8B97A6;
-    static final int DIM2 = 0xFF63707F;
-    static final int LIME = 0xFFC9F43F;
-    static final int LIME2 = 0xFFA9D92A;
-    static final int LIME_INK = 0xFF0E1404;
-    static final int RED = 0xFFFF6355;
-    static final int BLUE = 0xFF59A9FF;
-    static final int AMBER = 0xFFFFB648;
+    // v0.4「石墨墨绿」：保留绿色识别，但由荧光黄绿改为更克制的青玉绿；绿色只做主操作/在线/选中/正常状态。
+    static final int PAGE = 0xFF0A0F0E;
+    static final int BOARD = 0xFF0B1210;
+    static final int CARD = 0xFF141D1A;
+    static final int CARD2 = 0xFF1A2622;
+    static final int LINE = 0xFF26342F;
+    static final int LINE2 = 0xFF33463F;
+    static final int TEXT = 0xFFF1F5F2;
+    static final int DIM = 0xFF83958D;
+    static final int DIM2 = 0xFF5E7169;
+    static final int JADE = 0xFF4ADEA8;
+    static final int JADE_SOFT = 0xFF7BEBC2;
+    static final int JADE_DEEP = 0xFF2FC98F;
+    static final int JADE_INK = 0xFF052017;
+    static final int LIME = JADE;          // 兼容旧引用：原 LIME 常量现在就是青玉绿
+    static final int LIME2 = JADE_DEEP;
+    static final int LIME_INK = JADE_INK;
+    static final int RED = 0xFFFF7A76;
+    static final int BLUE = 0xFF7DB7E8;
+    static final int AMBER = 0xFFF2B866;
 
     static final Typeface SANS = Typeface.create("sans-serif", Typeface.NORMAL);
     static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -118,8 +123,36 @@ final class U {
 
     static void iconRecents(Canvas c, float cx, float cy, float s, int color) {
         float k = s / 24f;
-        Paint p = stroke(color, 2f * k);
-        rr(c, cx - 7 * k, cy - 7 * k, 14 * k, 14 * k, 3 * k, p);
+        Paint p = stroke(color, 1.8f * k);
+        rr(c, cx - 4 * k, cy - 8 * k, 12 * k, 14 * k, 2.4f * k, p);
+        rr(c, cx - 8 * k, cy - 5 * k, 12 * k, 14 * k, 2.4f * k, p);
+    }
+
+    /** 负载颜色语义：<70% 青玉绿，70~90% 琥珀，>90% 珊瑚红。 */
+    static int loadColor(float percent) {
+        if (percent >= 90f) return RED;
+        if (percent >= 70f) return AMBER;
+        return JADE;
+    }
+
+    static void iconShield(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.9f * k);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        Path path = new Path();
+        path.moveTo(cx, cy - 9 * k);
+        path.lineTo(cx + 7 * k, cy - 6 * k);
+        path.lineTo(cx + 7 * k, cy);
+        path.quadTo(cx + 7 * k, cy + 6 * k, cx, cy + 9 * k);
+        path.quadTo(cx - 7 * k, cy + 6 * k, cx - 7 * k, cy);
+        path.lineTo(cx - 7 * k, cy - 6 * k);
+        path.close();
+        c.drawPath(path, p);
+        Path tick = new Path();
+        tick.moveTo(cx - 3.2f * k, cy);
+        tick.lineTo(cx - 0.8f * k, cy + 2.4f * k);
+        tick.lineTo(cx + 3.6f * k, cy - 2.2f * k);
+        c.drawPath(tick, p);
     }
 
     static void iconKeyboard(Canvas c, float cx, float cy, float s, int color) {

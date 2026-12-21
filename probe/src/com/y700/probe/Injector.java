@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 
@@ -49,6 +50,93 @@ public class Injector {
         System.out.println(s);
     }
 
+    // ---------------- 整机负载采样（root 才能读 /proc/stat 与 kgsl sysfs） ----------------
+    // App 无权读这些节点，守护每秒采样后原子写入应用私有目录 files/perf.txt 供 HUD 显示。
+    static void startPerf(final File dir) {
+        if (dir == null) return;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                perfLoop(dir);
+            }
+        }, "y700-perf");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static long[] readCpuTimes() {
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream("/proc/stat")))) {
+            String line = br.readLine();
+            if (line == null) return null;
+            String[] p = line.trim().split("\\s+");
+            long total = 0, idle = 0;
+            for (int i = 1; i <= 8 && i < p.length; i++) {
+                long v = Long.parseLong(p[i]);
+                total += v;
+                if (i == 4 || i == 5) idle += v; // idle + iowait
+            }
+            return new long[]{total, idle};
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static int readGpuBusy() {
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                new FileInputStream("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage")))) {
+            String s = br.readLine();
+            if (s == null) return -1;
+            StringBuilder num = new StringBuilder();
+            for (int i = 0; i < s.length(); i++) {
+                char ch = s.charAt(i);
+                if (ch >= '0' && ch <= '9') num.append(ch);
+            }
+            if (num.length() == 0) return -1;
+            int v = Integer.parseInt(num.toString());
+            return (v >= 0 && v <= 100) ? v : -1;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    static void perfLoop(File dir) {
+        long[] prev = readCpuTimes();
+        double gpuSmooth = -1;
+        while (true) {
+            try {
+                Thread.sleep(1000);
+                long[] cur = readCpuTimes();
+                int cpu = -1;
+                if (prev != null && cur != null) {
+                    long dt = cur[0] - prev[0], di = cur[1] - prev[1];
+                    if (dt > 0) {
+                        long pct = Math.round((dt - di) * 100.0 / dt);
+                        cpu = (int) Math.max(0, Math.min(100, pct));
+                    }
+                }
+                prev = cur;
+                int gpu = readGpuBusy();
+                if (gpu >= 0) gpuSmooth = gpuSmooth < 0 ? gpu : (gpuSmooth * 0.55 + gpu * 0.45);
+                int gpuOut = gpuSmooth < 0 ? -1 : (int) Math.round(gpuSmooth);
+                String line = "gpu=" + gpuOut + " cpu=" + cpu + " t=" + System.currentTimeMillis() + "\n";
+                File tmp = new File(dir, "perf.tmp");
+                File out = new File(dir, "perf.txt");
+                try (FileOutputStream fo = new FileOutputStream(tmp)) {
+                    fo.write(line.getBytes("UTF-8"));
+                }
+                tmp.setReadable(true, false);
+                if (!tmp.renameTo(out)) {
+                    try (FileOutputStream fo = new FileOutputStream(out)) {
+                        fo.write(line.getBytes("UTF-8"));
+                    }
+                    out.setReadable(true, false);
+                    tmp.delete();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String fifoPath = args.length > 0 ? args[0] : DEFAULT_FIFO;
         try {
@@ -68,6 +156,7 @@ public class Injector {
         imeRecoverLeftover();
         svcRegister();
         File f = new File(fifoPath);
+        startPerf(f.getParentFile());
         while (true) {
             if (!f.exists()) {
                 Thread.sleep(500);
