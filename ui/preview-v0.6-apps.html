@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Y700 扩展投送 · 应用与任务中心 v0.6 预览稿</title>
+<style>
+:root{
+  --bg:#080E0C;--panel:#0C1512;--card:#111C18;--card2:#17241F;--line:rgba(255,255,255,.075);--line2:rgba(255,255,255,.12);
+  --text:#F1F5F2;--soft:#D8E4DE;--dim:#93A89F;--faint:#63786F;--jade:#4ADEA8;--jade-soft:#7BEBC2;--jade-ink:#052017;
+  --amber:#F2B866;--coral:#FF7A76;--blue:#7DB7E8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#030605;color:var(--text);font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+button{font-family:inherit}
+.ic{width:24px;height:24px;display:block;flex:none}
+/* ============ 平板覆盖层：应用与任务中心 1600×1002 ============ */
+.screen{position:relative;overflow:hidden}
+.screen.apps{width:1600px;height:1002px;background:
+  radial-gradient(850px 620px at -5% -12%,rgba(74,222,168,.13),transparent 68%),
+  radial-gradient(820px 600px at 108% 114%,rgba(125,183,232,.085),transparent 70%),
+  linear-gradient(138deg,#0C1613 0%,#080E0C 55%,#091110 100%)}
+.screen.apps:before{content:"";position:absolute;inset:0;pointer-events:none;background:
+  linear-gradient(rgba(255,255,255,.016) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.016) 1px,transparent 1px);
+  background-size:64px 64px;mask-image:linear-gradient(180deg,rgba(0,0,0,.55),transparent 72%)}
+.shell{position:absolute;inset:0;display:flex}
+.side{width:256px;flex:none;padding:30px 22px 28px;display:flex;flex-direction:column;position:relative;z-index:1;
+  background:linear-gradient(180deg,rgba(7,13,11,.72),rgba(7,13,11,.46));border-right:1px solid rgba(255,255,255,.065)}
+.side-brand{display:flex;align-items:center;gap:12px;padding:0 4px}
+.mark{width:42px;height:42px;border-radius:13px;display:flex;align-items:center;justify-content:center;color:var(--jade-ink);flex:none;
+  background:linear-gradient(145deg,#78EDC3 0%,#42D8A1 46%,#27B985 100%);box-shadow:0 6px 16px rgba(47,201,143,.24),inset 0 1px 0 rgba(255,255,255,.38)}
+.mark .ic{width:24px;height:24px}
+.brand-name{font-size:18px;font-weight:700;letter-spacing:.5px;line-height:23px;color:#F4F8F5}
+.brand-sub{font-size:11px;line-height:15px;letter-spacing:.6px;color:var(--dim);margin-top:2px}
+.side-caption{font-size:11px;line-height:15px;letter-spacing:1.3px;color:var(--faint);font-weight:600;margin:0 12px 10px}
+.primary-nav{margin-top:34px;display:flex;flex-direction:column;gap:8px}
+.nav-item{height:56px;border-radius:17px;padding:0 14px;display:flex;align-items:center;gap:12px;color:#A5B8AF;position:relative;font-size:15.5px;font-weight:500;letter-spacing:.25px;border:1px solid transparent}
+.nav-item .ic{width:23px;height:23px;color:#8EA39A}
+.nav-item .nav-count{margin-left:auto;min-width:29px;height:24px;padding:0 8px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:12.5px;font-weight:700;color:#B9CBC2;background:rgba(255,255,255,.075)}
+.nav-item.active{color:var(--jade-soft);background:linear-gradient(160deg,rgba(74,222,168,.17),rgba(74,222,168,.075));border-color:rgba(74,222,168,.30);box-shadow:0 8px 22px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.055)}
+.nav-item.active .ic{color:var(--jade)}
+.nav-item.active .nav-count{color:var(--jade-ink);background:linear-gradient(180deg,#7BEBC2,#4ADEA8);box-shadow:0 2px 7px rgba(47,201,143,.25)}
+.nav-item:not(.active) .nav-dot{display:none}
+.nav-live-dot{width:7px;height:7px;border-radius:50%;background:var(--jade);box-shadow:0 0 0 4px rgba(74,222,168,.13);margin:0 2px}
+.cat-wrap{margin-top:30px}
+.cat-list{display:flex;flex-direction:column;gap:4px}
+.cat-item{height:44px;border-radius:13px;padding:0 12px;display:flex;align-items:center;gap:11px;color:#AABBB2;font-size:14.5px;font-weight:500;letter-spacing:.2px}
+.cat-glyph{width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex:none}
+.g-all{color:#B6C8BF;background:rgba(255,255,255,.075)}
+.g-film{color:#FFB39A;background:rgba(255,122,118,.15)}
+.g-game{color:#F2C578;background:rgba(242,184,102,.14)}
+.g-social{color:#7BEBC2;background:rgba(74,222,168,.13)}
+.g-work{color:#9ACBF2;background:rgba(125,183,232,.14)}
+.g-tool{color:#CAB6F0;background:rgba(177,148,235,.14)}
+.g-sys{color:#A9B9B2;background:rgba(255,255,255,.07)}
+.cat-item .cnt{margin-left:auto;font-size:12.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.cat-item.active{color:#F0F6F3;background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,.055)}
+.cat-item.active .cnt{color:#B5C8BF}
+.vp-card{margin-top:auto;border-radius:20px;padding:17px 17px 16px;background:linear-gradient(160deg,rgba(255,255,255,.065),rgba(255,255,255,.025));border:1px solid rgba(255,255,255,.08)}
+.vp-head{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;color:#E3EEE8;letter-spacing:.3px}
+.vp-head i{width:7px;height:7px;border-radius:50%;background:var(--jade);box-shadow:0 0 0 4px rgba(74,222,168,.13);display:block}
+.vp-res{margin-left:auto;font-size:11.5px;font-weight:500;color:var(--dim);letter-spacing:.2px}
+.vp-stats{display:flex;gap:8px;margin-top:15px}
+.vp-stat{flex:1;border-radius:13px;padding:10px 11px 9px;background:rgba(0,0,0,.20);border:1px solid rgba(255,255,255,.045)}
+.vp-stat b{display:block;font-size:23px;line-height:28px;font-weight:700;color:#F2F7F4;font-variant-numeric:tabular-nums}
+.vp-stat span{display:block;font-size:11px;color:var(--dim);line-height:16px;margin-top:2px;white-space:nowrap}
+
+/* ============ 右侧主区 ============ */
+.main{flex:1;min-width:0;padding:30px 40px 28px;position:relative;z-index:1}
+.view-head{display:flex;align-items:flex-start;justify-content:space-between;gap:24px}
+.title-row{display:flex;align-items:center;gap:14px}
+.page-title{font-size:35px;line-height:46px;font-weight:700;letter-spacing:.5px;color:#F4F8F5;margin:0}
+.page-sub{font-size:14px;line-height:21px;color:var(--dim);margin-top:5px;letter-spacing:.15px}
+.search{margin-top:4px;width:326px;height:48px;border-radius:16px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.095);display:flex;align-items:center;gap:10px;padding:0 16px;color:#7F978C;box-shadow:inset 0 1px 0 rgba(255,255,255,.035)}
+.search .ic{width:20px;height:20px;stroke-width:2}
+.search span{font-size:14px;letter-spacing:.2px}
+.search kbd{margin-left:auto;font-family:inherit;font-size:11px;color:#8DA39A;padding:4px 8px;border-radius:8px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.07)}
+
+/* 首页快捷方式概览条 */
+.pinned-strip{margin-top:20px;height:68px;border-radius:20px;display:flex;align-items:center;padding:0 20px;gap:14px;
+  background:linear-gradient(90deg,rgba(74,222,168,.115),rgba(74,222,168,.045) 55%,rgba(255,255,255,.025));border:1px solid rgba(74,222,168,.19)}
+.pinned-strip .strip-label{display:flex;align-items:center;gap:8px;color:var(--jade-soft);font-size:14px;font-weight:600;letter-spacing:.3px;white-space:nowrap}
+.pinned-strip .strip-label .ic{width:18px;height:18px}
+.pinned-strip .strip-num{font-size:12px;color:#8FAEA1;margin-left:2px;font-variant-numeric:tabular-nums}
+.strip-apps{display:flex;align-items:center;gap:9px;margin-left:4px}
+.strip-chip{height:40px;border-radius:13px;display:flex;align-items:center;gap:8px;padding:0 12px 0 7px;background:rgba(7,15,13,.48);border:1px solid rgba(255,255,255,.07);font-size:13px;color:#DDE9E3;white-space:nowrap}
+.mini-ic{width:28px;height:28px;border-radius:9px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:800;flex:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.28)}
+.strip-tip{margin-left:auto;font-size:12.5px;color:#829A90;letter-spacing:.15px;white-space:nowrap}
+.strip-tip b{color:#B8CCC2;font-weight:600}
+
+/* 分类应用卡片 */
+.sections{margin-top:20px}
+.app-section{margin-bottom:20px}
+.sec-head{height:22px;display:flex;align-items:center;gap:10px;margin-bottom:11px}
+.sec-glyph{width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:700}
+.sec-title{font-size:17.5px;line-height:22px;font-weight:700;color:#EDF4F0;letter-spacing:.4px}
+.sec-count{font-size:12.5px;color:var(--faint);margin-left:1px}
+.sec-line{flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.075),transparent)}
+.app-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
+.app-card{height:128px;border-radius:21px;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;background:linear-gradient(160deg,rgba(255,255,255,.052),rgba(255,255,255,.024));border:1px solid rgba(255,255,255,.075);box-shadow:inset 0 1px 0 rgba(255,255,255,.035)}
+.app-card.pinned{background:linear-gradient(155deg,rgba(74,222,168,.135),rgba(20,34,29,.75) 58%,rgba(14,24,21,.8));border-color:rgba(74,222,168,.36);box-shadow:0 8px 22px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.07)}
+.app-card .app-label{font-size:15px;line-height:20px;font-weight:500;color:#E6EFEA;letter-spacing:.15px;max-width:176px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-card.pinned .app-label{color:#F3F8F5}
+.pin-btn{position:absolute;right:10px;top:10px;width:32px;height:32px;border-radius:11px;display:flex;align-items:center;justify-content:center;color:#8EA39A;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.085)}
+.pin-btn .ic{width:17px;height:17px}
+.pinned .pin-btn{color:var(--jade-ink);background:linear-gradient(160deg,#7EEDC5 0%,#42D8A1 100%);border-color:transparent;box-shadow:0 4px 11px rgba(47,201,143,.27),inset 0 1px 0 rgba(255,255,255,.35)}
+.app-icon{width:58px;height:58px;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:24px;font-weight:800;line-height:1;flex:none;letter-spacing:-.3px;position:relative;overflow:hidden;box-shadow:0 7px 16px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.34)}
+.app-icon:after{content:"";position:absolute;left:-12%;right:-12%;top:-50%;height:86%;border-radius:50%;background:radial-gradient(closest-side,rgba(255,255,255,.28),transparent)}
+.app-icon span{position:relative;z-index:1;text-shadow:0 1px 2px rgba(0,0,0,.18)}
+.ic-bili{background:radial-gradient(circle at 24% 18%,#FFA8C8 0%,#FB5C95 48%,#E5367A 100%);font-family:"Segoe UI",sans-serif;font-size:27px}
+.ic-tencent{background:radial-gradient(circle at 24% 18%,#73D4FF 0%,#2F9BFF 50%,#1A61E2 100%)}
+.ic-iqiyi{background:radial-gradient(circle at 24% 18%,#9BF6BC 0%,#35D787 50%,#0B9F65 100%);color:#F4FFF9;font-family:"Segoe UI",sans-serif;font-size:20px;letter-spacing:-1px}
+.ic-youku{background:radial-gradient(circle at 24% 18%,#77D3FF 0%,#4386FF 52%,#6857EE 100%)}
+.ic-mango{background:radial-gradient(circle at 24% 18%,#FFD37C 0%,#FF973D 50%,#F15A29 100%)}
+.ic-douyin{background:radial-gradient(circle at 28% 20%,#384250 0%,#171A21 58%,#090B10 100%);text-shadow:-2px 0 0 rgba(37,244,238,.72),2px 0 0 rgba(254,44,85,.72)!important;font-size:25px}
+.ic-hok{background:radial-gradient(circle at 24% 18%,#FFE49A 0%,#FFB249 48%,#E36F2D 100%);color:#3D2005}
+.ic-peace{background:radial-gradient(circle at 24% 18%,#D8F399 0%,#78C458 48%,#2D7449 100%);color:#0E2A1A}
+.ic-genshin{background:radial-gradient(circle at 24% 18%,#BFD9FF 0%,#7194F0 50%,#5159CC 100%)}
+.ic-star{background:radial-gradient(circle at 24% 18%,#E3CCFF 0%,#9D7BF5 52%,#633FCB 100%)}
+.ic-chuck{background:radial-gradient(circle at 24% 18%,#FFD28D 0%,#F3975D 48%,#CF5645 100%);color:#3A1708}
+.ic-wechat{background:radial-gradient(circle at 24% 18%,#8DF2A9 0%,#32CE70 48%,#129B4E 100%)}
+.ic-qq{background:radial-gradient(circle at 24% 18%,#8FE1FF 0%,#3FB1FF 50%,#206CE0 100%);font-family:"Segoe UI",sans-serif;font-size:26px}
+.ic-red{background:radial-gradient(circle at 24% 18%,#FFA5AE 0%,#FF576C 48%,#E72A46 100%);font-size:23px}
+.ic-weibo{background:radial-gradient(circle at 24% 18%,#FFD285 0%,#FF9A45 48%,#FA5A48 100%)}
+.ic-wps{background:radial-gradient(circle at 24% 18%,#FF9B8A 0%,#F05A61 50%,#C93447 100%);font-family:"Segoe UI",sans-serif;font-size:25px}
+.ic-tencdoc{background:radial-gradient(circle at 24% 18%,#80D8FF 0%,#39AAF3 50%,#1A72D1 100%)}
+.ic-feishu{background:radial-gradient(circle at 24% 18%,#8CEAFF 0%,#34C0F3 50%,#147BDD 100%)}
+.ic-ding{background:radial-gradient(circle at 24% 18%,#8DB6FF 0%,#467FF7 50%,#2555C8 100%)}
+
+/* ============ 运行中 ============ */
+.count-pill{height:30px;padding:0 12px;border-radius:11px;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:var(--jade-soft);background:rgba(74,222,168,.12);border:1px solid rgba(74,222,168,.23);letter-spacing:.25px}
+.count-pill i{width:6px;height:6px;border-radius:50%;background:var(--jade);display:block;box-shadow:0 0 7px rgba(74,222,168,.65)}
+.btn-allclose{margin-top:3px;height:46px;padding:0 17px;border-radius:15px;display:flex;align-items:center;gap:8px;color:#FFADA7;background:rgba(255,122,118,.10);border:1px solid rgba(255,122,118,.27);font-size:14px;font-weight:600;letter-spacing:.3px}
+.btn-allclose .ic{width:18px;height:18px}
+.task-grid{margin-top:24px;display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.task-card{height:214px;border-radius:25px;padding:23px 24px 21px;display:flex;flex-direction:column;position:relative;overflow:hidden;
+  background:linear-gradient(155deg,rgba(255,255,255,.068),rgba(255,255,255,.024));border:1px solid rgba(255,255,255,.085);box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 14px 30px rgba(0,0,0,.14)}
+.task-card:before{content:"";position:absolute;right:-90px;top:-130px;width:340px;height:300px;border-radius:50%;background:radial-gradient(closest-side,var(--glow,rgba(74,222,168,.14)),transparent);pointer-events:none}
+.task-card:after{content:"";position:absolute;left:0;top:28px;bottom:28px;width:3px;border-radius:0 3px 3px 0;background:linear-gradient(180deg,transparent,var(--accent,#4ADEA8),transparent);opacity:.72}
+.task-top{display:flex;align-items:center;gap:16px;position:relative;z-index:1}
+.task-card .app-icon{width:64px;height:64px;border-radius:20px;font-size:27px}
+.task-title{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+.task-name{font-size:20px;line-height:26px;font-weight:700;letter-spacing:.25px;color:#F3F8F5}
+.state-pill{height:25px;padding:0 9px;border-radius:8px;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;color:var(--jade-soft);background:rgba(74,222,168,.115);border:1px solid rgba(74,222,168,.22);letter-spacing:.2px;white-space:nowrap}
+.state-pill i{width:6px;height:6px;border-radius:50%;background:var(--jade);box-shadow:0 0 6px rgba(74,222,168,.75);display:block}
+.task-meta{display:flex;align-items:center;gap:8px;margin-top:7px;font-size:12.5px;color:var(--dim);letter-spacing:.15px}
+.task-meta .sep{width:3px;height:3px;border-radius:50%;background:#5D7469;display:block}
+.task-bottom{margin-top:auto;display:flex;align-items:center;justify-content:space-between;position:relative;z-index:1}
+.task-tags{display:flex;align-items:center;gap:8px}
+.tag{height:29px;padding:0 10px;border-radius:10px;display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;letter-spacing:.15px;white-space:nowrap;color:#9FB5AB;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.065)}
+.tag .ic{width:14px;height:14px}
+.tag.pinned{color:#A9F2D7;background:rgba(74,222,168,.10);border-color:rgba(74,222,168,.19)}
+.task-actions{display:flex;align-items:center;gap:9px}
+.btn-open,.btn-stop{height:43px;border-radius:14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-size:13.5px;font-weight:600;letter-spacing:.25px;white-space:nowrap}
+.btn-open{padding:0 16px;color:#DDE9E3;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09)}
+.btn-open .ic{width:17px;height:17px}
+.btn-stop{padding:0 17px;color:#FFB0AA;background:rgba(255,122,118,.115);border:1px solid rgba(255,122,118,.30)}
+.btn-stop .ic{width:17px;height:17px;stroke-width:2}
+.guide{margin-top:24px;border-radius:23px;padding:22px 24px;display:flex;align-items:center;gap:18px;background:linear-gradient(135deg,rgba(125,183,232,.085),rgba(255,255,255,.026) 48%,rgba(255,255,255,.02));border:1px solid rgba(125,183,232,.17)}
+.guide-icon{width:48px;height:48px;border-radius:16px;display:flex;align-items:center;justify-content:center;flex:none;color:#A6D5F7;background:rgba(125,183,232,.13);border:1px solid rgba(125,183,232,.22)}
+.guide-icon .ic{width:24px;height:24px}
+.guide-title{font-size:16px;line-height:23px;font-weight:700;color:#EAF3F8;letter-spacing:.25px}
+.guide-body{font-size:13.5px;line-height:22px;color:#90A9B5;margin-top:3px;letter-spacing:.1px}
+.guide-body b{color:#B8D6E6;font-weight:600}
+.guide-keys{margin-left:auto;display:flex;flex-direction:column;gap:7px;flex:none}
+.keycap{height:31px;border-radius:10px;padding:0 11px;display:flex;align-items:center;gap:7px;font-size:12px;color:#BCD4DF;background:rgba(8,16,17,.45);border:1px solid rgba(255,255,255,.075);white-space:nowrap}
+.keycap .ic{width:14px;height:14px}
+.foot-note{position:absolute;left:40px;right:40px;bottom:26px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;color:#667D73;letter-spacing:.25px}
+.foot-note i{width:4px;height:4px;border-radius:50%;background:#51665D;display:block}
+
+/* ============ 二次确认弹层 ============ */
+.overlay{position:absolute;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(2,7,6,.74);backdrop-filter:blur(3px)}
+.dialog{width:584px;border-radius:31px;padding:34px 38px 32px;text-align:center;position:relative;background:linear-gradient(160deg,#172520 0%,#101A16 48%,#0C1411 100%);border:1px solid rgba(255,255,255,.115);box-shadow:0 36px 90px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.075)}
+.dialog:before{content:"";position:absolute;left:80px;right:80px;top:-1px;height:1px;background:linear-gradient(90deg,transparent,rgba(123,235,194,.55),transparent)}
+.dialog-icon{position:relative;width:78px;height:78px;margin:0 auto 19px}
+.dialog-icon .app-icon{width:78px;height:78px;border-radius:24px;font-size:32px;box-shadow:0 14px 28px rgba(0,0,0,.36),inset 0 1px 0 rgba(255,255,255,.34)}
+.dialog-badge{position:absolute;right:-7px;bottom:-7px;width:31px;height:31px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:3px solid #111B17;box-shadow:0 4px 10px rgba(0,0,0,.3)}
+.dialog-badge .ic{width:15px;height:15px;stroke-width:2.2}
+.badge-amber{color:#FFD08C;background:#3B2B17}
+.badge-coral{color:#FFB0AA;background:#3B1C19}
+.dialog-kicker{font-size:11.5px;line-height:16px;font-weight:600;letter-spacing:1.4px;color:#7F9B90;margin-bottom:8px}
+.dialog-title{font-size:24px;line-height:34px;font-weight:700;color:#F4F8F5;letter-spacing:.25px;margin:0}
+.dialog-body{font-size:14.5px;line-height:25px;color:#9EB3A9;margin:12px auto 0;max-width:470px;letter-spacing:.1px}
+.dialog-body b{color:#D9E8E0;font-weight:600}
+.dialog-note{margin:19px auto 0;display:flex;align-items:flex-start;gap:10px;text-align:left;padding:12px 15px;border-radius:15px;font-size:13px;line-height:21px;color:#A8D7C6;background:rgba(74,222,168,.075);border:1px solid rgba(74,222,168,.16);letter-spacing:.1px}
+.dialog-note.warm{color:#ADC0B7;background:rgba(255,255,255,.035);border-color:rgba(255,255,255,.065)}
+.dialog-note .ic{width:17px;height:17px;margin-top:2px;color:var(--jade);stroke-width:2}
+.dialog-note.warm .ic{color:#A9BDB3}
+.dialog-actions{display:flex;gap:12px;margin-top:25px}
+.btn-cancel,.btn-danger{height:54px;border-radius:17px;flex:1;display:flex;align-items:center;justify-content:center;font-size:15.5px;font-weight:600;letter-spacing:.4px}
+.btn-cancel{color:#E1ECE6;background:rgba(255,255,255,.065);border:1px solid rgba(255,255,255,.115);box-shadow:inset 0 1px 0 rgba(255,255,255,.055)}
+.btn-danger{flex:1.25;color:#300B09;background:linear-gradient(180deg,#FF9A94 0%,#FF7A76 52%,#F2615D 100%);border:1px solid rgba(255,190,185,.45);box-shadow:0 9px 22px rgba(255,112,108,.22),inset 0 1px 0 rgba(255,255,255,.42)}
+.btn-danger.amber{color:#2E1B04;background:linear-gradient(180deg,#FFD38B 0%,#F5B45C 55%,#E99D42 100%);border-color:rgba(255,225,177,.55);box-shadow:0 9px 22px rgba(242,184,102,.18),inset 0 1px 0 rgba(255,255,255,.4)}
+.btn-danger .ic,.btn-cancel .ic{width:19px;height:19px;margin-right:2px}
+
+/* ============ 虚拟屏桌面 1280×720（3840×2160 设计稿，3× 渲染） ============ */
+.screen.home{width:1280px;height:720px;color:var(--text);background:
+  radial-gradient(560px 500px at 80px 16%,rgba(74,222,168,.16),transparent 68%),
+  radial-gradient(620px 520px at 1170px 690px,rgba(125,183,232,.105),transparent 70%),
+  linear-gradient(132deg,#12211C 0%,#0B1512 46%,#08100E 100%)}
+.home:before{content:"";position:absolute;inset:0;background:radial-gradient(rgba(255,255,255,.075) 1px,transparent 1.2px);background-size:30px 30px;opacity:.27;mask-image:linear-gradient(135deg,rgba(0,0,0,.8),transparent 62%)}
+.home:after{content:"";position:absolute;left:-160px;bottom:-230px;width:640px;height:500px;border-radius:50%;border:1px solid rgba(74,222,168,.075);box-shadow:0 0 0 42px rgba(74,222,168,.018),0 0 0 96px rgba(74,222,168,.012);pointer-events:none}
+.home-top{position:absolute;left:60px;right:60px;top:40px;display:flex;align-items:center;justify-content:space-between;z-index:2}
+.home-brand{display:flex;align-items:center;gap:11px}
+.home-brand .mark{width:38px;height:38px;border-radius:12px;box-shadow:0 5px 14px rgba(47,201,143,.22),inset 0 1px 0 rgba(255,255,255,.38)}
+.home-brand .mark .ic{width:22px;height:22px}
+.home-brand-name{font-size:16px;line-height:21px;font-weight:700;letter-spacing:.5px;color:#F3F8F5}
+.home-brand-sub{font-size:10.5px;line-height:14px;color:#80978C;letter-spacing:.7px;margin-top:1px}
+.home-right{display:flex;align-items:center;gap:12px}
+.pin-count{height:39px;padding:0 14px;border-radius:13px;display:flex;align-items:center;gap:7px;font-size:12.5px;color:#A8BEB3;background:rgba(9,17,14,.52);border:1px solid rgba(255,255,255,.075)}
+.pin-count .ic{width:15px;height:15px;color:var(--jade-soft)}
+.manage-btn{height:42px;padding:0 17px;border-radius:14px;display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;letter-spacing:.3px;color:#DCEBE3;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.115);box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+.manage-btn .ic{width:18px;height:18px;color:var(--jade-soft)}
+.clock-wrap{position:absolute;left:64px;top:118px;z-index:1}
+.clock{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:112px;line-height:112px;letter-spacing:-4px;font-weight:650;color:#F5F9F6;text-shadow:0 12px 32px rgba(0,0,0,.23);font-variant-numeric:tabular-nums}
+.date-row{display:flex;align-items:center;gap:12px;margin-top:9px;font-size:20px;line-height:27px;color:#A8BDB2;letter-spacing:1px;font-weight:500}
+.date-row i{display:block;width:4px;height:4px;border-radius:50%;background:var(--jade);opacity:.8}
+.weather-line{margin-top:9px;font-size:13.5px;color:#6F8B7E;letter-spacing:.5px}
+.home-tiles{position:absolute;left:0;right:0;top:338px;display:flex;justify-content:center;gap:26px;z-index:2}
+.home-tile{width:166px;height:184px;border-radius:30px;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:13px;border:1px solid rgba(255,255,255,.11);box-shadow:0 20px 34px rgba(0,0,0,.23),inset 0 1px 0 rgba(255,255,255,.11);overflow:hidden}
+.home-tile:before{content:"";position:absolute;right:-34px;top:-48px;width:130px;height:120px;border-radius:50%;background:radial-gradient(closest-side,var(--tile-glow,rgba(74,222,168,.21)),transparent)}
+.home-tile .app-icon{width:82px;height:82px;border-radius:25px;font-size:34px;box-shadow:0 12px 23px rgba(0,0,0,.31),inset 0 1px 0 rgba(255,255,255,.36)}
+.home-tile .app-icon.ic-iqiyi{font-size:28px}
+.home-tile .tile-label{font-size:19px;line-height:25px;font-weight:600;letter-spacing:.35px;color:#F0F6F2;position:relative;z-index:1}
+.home-tile .tile-pin{position:absolute;right:12px;top:12px;width:27px;height:27px;border-radius:9px;display:flex;align-items:center;justify-content:center;color:var(--jade-soft);background:rgba(5,17,13,.42);border:1px solid rgba(123,235,194,.21)}
+.home-tile .tile-pin .ic{width:14px;height:14px}
+.tile-bili{background:linear-gradient(145deg,#3B2230 0%,#21171F 56%,#161319 100%);--tile-glow:rgba(251,92,149,.28)}
+.tile-tencent{background:linear-gradient(145deg,#16304D 0%,#122236 56%,#0E171F 100%);--tile-glow:rgba(61,157,255,.27)}
+.tile-hok{background:linear-gradient(145deg,#3B2D19 0%,#242018 56%,#161714 100%);--tile-glow:rgba(255,178,73,.24)}
+.tile-wechat{background:linear-gradient(145deg,#173528 0%,#12261F 56%,#0D1915 100%);--tile-glow:rgba(50,206,112,.24)}
+.home-hint{position:absolute;left:50%;top:570px;transform:translateX(-50%);height:43px;padding:0 19px;border-radius:22px;display:flex;align-items:center;gap:8px;white-space:nowrap;color:#A9BDB3;background:rgba(7,15,12,.72);border:1px solid rgba(123,235,194,.17);font-size:13.5px;letter-spacing:.3px;box-shadow:0 9px 20px rgba(0,0,0,.17);z-index:2}
+.home-hint .ic{width:16px;height:16px;color:var(--jade-soft)}
+.home-hint b{color:#DCEBE3;font-weight:600}
+.home-foot{position:absolute;left:60px;right:60px;bottom:33px;display:flex;align-items:center;justify-content:space-between;color:#587066;font-size:12px;letter-spacing:.45px;z-index:2}
+.home-foot .left{display:flex;align-items:center;gap:8px}
+.home-foot .left i{width:6px;height:6px;border-radius:50%;background:var(--jade);opacity:.8;display:block}
+.home .overlay{background:rgba(2,7,6,.71);backdrop-filter:blur(4px)}
+.home .dialog{width:580px;padding:35px 38px 33px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-cast" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="3.6" width="18.4" height="14.2" rx="3.2"/><path d="M8.6 10.2l4.2 2.9-4.2 2.9z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="3.2" width="7.2" height="7.2" rx="2.1"/><rect x="13.6" y="3.2" width="7.2" height="7.2" rx="2.1"/><rect x="3.2" y="13.6" width="7.2" height="7.2" rx="2.1"/><rect x="13.6" y="13.6" width="7.2" height="7.2" rx="2.1"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2l9 4.9-9 4.9-9-4.9 9-4.9z"/><path d="M3.3 12.2l8.7 4.7 8.7-4.7"/><path d="M3.3 16.2l8.7 4.7 8.7-4.7"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20.2 20.2l-3.8-3.8"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7"/><path d="M8.2 7H17v8.8"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2v9"/><path d="M6.5 6.9a8 8 0 1 0 11 0"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r=".8" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15.2" cy="7" r="2.3"/><circle cx="8.8" cy="17" r="2.3"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 11.5V6.2a1.6 1.6 0 0 1 3.2 0v3.5"/><path d="M11.7 9.7V4.6a1.6 1.6 0 0 1 3.2 0v5.1"/><path d="M14.9 10V5.8a1.6 1.6 0 0 1 3.2 0v6.5c0 4.2-2.4 7.7-6.7 7.7-3.2 0-5-1.6-6.7-4.1l-2-3.1a1.55 1.55 0 0 1 2.45-1.85L8.5 13.6"/></symbol>
+</defs></svg>
+
+<!-- ================= 平板覆盖层：应用库 / 运行中 / 关闭确认 ================= -->
+<div class="screen apps" data-screens="library tasks close">
+  <div class="shell">
+    <aside class="side">
+      <div class="side-brand">
+        <div class="mark"><svg class="ic"><use href="#i-cast"/></svg></div>
+        <div><div class="brand-name">应用与任务</div><div class="brand-sub">Y700 扩展投送</div></div>
+      </div>
+      <div class="primary-nav">
+        <div class="nav-item nv-lib active"><svg class="ic"><use href="#i-grid"/></svg>应用库</div>
+        <div class="nav-item nv-run"><svg class="ic"><use href="#i-layers"/></svg>运行中<span class="nav-count">4</span></div>
+      </div>
+      <div class="cat-wrap">
+        <div class="side-caption">应用分类</div>
+        <div class="cat-list">
+          <div class="cat-item cat-all active"><span class="cat-glyph g-all">全</span>全部<span class="cnt">28</span></div>
+          <div class="cat-item"><span class="cat-glyph g-film">影</span>影音<span class="cnt">6</span></div>
+          <div class="cat-item"><span class="cat-glyph g-game">游</span>游戏<span class="cnt">5</span></div>
+          <div class="cat-item"><span class="cat-glyph g-social">社</span>社交<span class="cnt">4</span></div>
+          <div class="cat-item"><span class="cat-glyph g-work">办</span>办公<span class="cnt">4</span></div>
+          <div class="cat-item"><span class="cat-glyph g-tool">工</span>工具<span class="cnt">5</span></div>
+          <div class="cat-item"><span class="cat-glyph g-sys">系</span>系统<span class="cnt">4</span></div>
+        </div>
+      </div>
+      <div class="vp-card">
+        <div class="vp-head"><i></i>虚拟屏<span class="vp-res">3840×2160 · 60Hz</span></div>
+        <div class="vp-stats">
+          <div class="vp-stat"><b>4</b><span>运行任务</span></div>
+          <div class="vp-stat"><b>4</b><span>首页快捷方式</span></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- ===== 应用库 ===== -->
+      <section class="lib-view" data-screens="library">
+        <div class="view-head">
+          <div><div class="title-row"><h1 class="page-title">应用库</h1></div><div class="page-sub">按用途归类 · 点按打开应用，点图钉固定到首页</div></div>
+          <div class="search"><svg class="ic"><use href="#i-search"/></svg><span>搜索应用或分类</span></div>
+        </div>
+
+        <div class="pinned-strip">
+          <div class="strip-label"><svg class="ic"><use href="#i-pin"/></svg>已固定到首页<span class="strip-num">4 / 12</span></div>
+          <div class="strip-apps">
+            <div class="strip-chip"><span class="mini-ic ic-bili">哔</span>哔哩哔哩</div>
+            <div class="strip-chip"><span class="mini-ic ic-tencent">视</span>腾讯视频</div>
+            <div class="strip-chip"><span class="mini-ic ic-hok">王</span>王者荣耀</div>
+            <div class="strip-chip"><span class="mini-ic ic-wechat">微</span>微信</div>
+          </div>
+          <div class="strip-tip"><b>已亮起的图钉</b>＝已固定 · 点按即可取消</div>
+        </div>
+
+        <div class="sections">
+          <div class="app-section">
+            <div class="sec-head"><span class="sec-glyph g-film">影</span><span class="sec-title">影音</span><span class="sec-count">6 个应用</span><span class="sec-line"></span></div>
+            <div class="app-grid">
+              <div class="app-card pinned"><span class="app-icon ic-bili"><span>b</span></span><div class="app-label">哔哩哔哩</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card pinned"><span class="app-icon ic-tencent"><span>视</span></span><div class="app-label">腾讯视频</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-iqiyi"><span>iQ</span></span><div class="app-label">爱奇艺</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-youku"><span>优</span></span><div class="app-label">优酷</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-mango"><span>芒</span></span><div class="app-label">芒果TV</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-douyin"><span>抖</span></span><div class="app-label">抖音</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+            </div>
+          </div>
+          <div class="app-section">
+            <div class="sec-head"><span class="sec-glyph g-game">游</span><span class="sec-title">游戏</span><span class="sec-count">5 个应用</span><span class="sec-line"></span></div>
+            <div class="app-grid">
+              <div class="app-card pinned"><span class="app-icon ic-hok"><span>王</span></span><div class="app-label">王者荣耀</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-peace"><span>和</span></span><div class="app-label">和平精英</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-genshin"><span>原</span></span><div class="app-label">原神</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-star"><span>星</span></span><div class="app-label">崩坏：星穹铁道</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-chuck"><span>铲</span></span><div class="app-label">金铲铲之战</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+            </div>
+          </div>
+          <div class="app-section">
+            <div class="sec-head"><span class="sec-glyph g-social">社</span><span class="sec-title">社交</span><span class="sec-count">4 个应用</span><span class="sec-line"></span></div>
+            <div class="app-grid">
+              <div class="app-card pinned"><span class="app-icon ic-wechat"><span>微</span></span><div class="app-label">微信</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-qq"><span>Q</span></span><div class="app-label">QQ</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-red"><span>书</span></span><div class="app-label">小红书</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-weibo"><span>博</span></span><div class="app-label">微博</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+            </div>
+          </div>
+          <div class="app-section">
+            <div class="sec-head"><span class="sec-glyph g-work">办</span><span class="sec-title">办公</span><span class="sec-count">4 个应用</span><span class="sec-line"></span></div>
+            <div class="app-grid">
+              <div class="app-card"><span class="app-icon ic-wps"><span>W</span></span><div class="app-label">WPS Office</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-tencdoc"><span>文</span></span><div class="app-label">腾讯文档</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-feishu"><span>飞</span></span><div class="app-label">飞书</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+              <div class="app-card"><span class="app-icon ic-ding"><span>钉</span></span><div class="app-label">钉钉</div><div class="pin-btn"><svg class="ic"><use href="#i-pin"/></svg></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 运行中 ===== -->
+      <section class="task-view" data-screens="tasks close">
+        <div class="view-head">
+          <div><div class="title-row"><h1 class="page-title">运行中</h1><span class="count-pill"><i></i>4 个任务</span></div><div class="page-sub">这些应用正在扩展虚拟屏里运行。平板的系统最近任务看不到它们，请在这里查看和关闭。</div></div>
+          <div class="btn-allclose"><svg class="ic"><use href="#i-close"/></svg>全部关闭</div>
+        </div>
+
+        <div class="task-grid">
+          <div class="task-card" style="--accent:#FB6A9D;--glow:rgba(251,92,149,.16)">
+            <div class="task-top"><span class="app-icon ic-bili"><span>b</span></span><div><div class="task-title"><span class="task-name">哔哩哔哩</span><span class="state-pill"><i></i>虚拟屏运行中</span></div><div class="task-meta"><span>主窗口</span><span class="sep"></span><span>最近使用 · 刚刚</span></div></div></div>
+            <div class="task-bottom"><div class="task-tags"><span class="tag pinned"><svg class="ic"><use href="#i-pin"/></svg>已固定到首页</span><span class="tag">任务 1 个</span></div><div class="task-actions"><span class="btn-open"><svg class="ic"><use href="#i-arrow"/></svg>切回前台</span><span class="btn-stop"><svg class="ic"><use href="#i-power"/></svg>关闭</span></div></div>
+          </div>
+          <div class="task-card" style="--accent:#3BD27C;--glow:rgba(50,206,112,.14)">
+            <div class="task-top"><span class="app-icon ic-wechat"><span>微</span></span><div><div class="task-title"><span class="task-name">微信</span><span class="state-pill"><i></i>虚拟屏运行中</span></div><div class="task-meta"><span>主窗口</span><span class="sep"></span><span>最近使用 · 5 分钟前</span></div></div></div>
+            <div class="task-bottom"><div class="task-tags"><span class="tag pinned"><svg class="ic"><use href="#i-pin"/></svg>已固定到首页</span><span class="tag">任务 1 个</span></div><div class="task-actions"><span class="btn-open"><svg class="ic"><use href="#i-arrow"/></svg>切回前台</span><span class="btn-stop"><svg class="ic"><use href="#i-power"/></svg>关闭</span></div></div>
+          </div>
+          <div class="task-card" style="--accent:#FFB24B;--glow:rgba(255,178,73,.14)">
+            <div class="task-top"><span class="app-icon ic-hok"><span>王</span></span><div><div class="task-title"><span class="task-name">王者荣耀</span><span class="state-pill"><i></i>虚拟屏运行中</span></div><div class="task-meta"><span>主窗口</span><span class="sep"></span><span>最近使用 · 12 分钟前</span></div></div></div>
+            <div class="task-bottom"><div class="task-tags"><span class="tag pinned"><svg class="ic"><use href="#i-pin"/></svg>已固定到首页</span><span class="tag">任务 1 个</span></div><div class="task-actions"><span class="btn-open"><svg class="ic"><use href="#i-arrow"/></svg>切回前台</span><span class="btn-stop"><svg class="ic"><use href="#i-power"/></svg>关闭</span></div></div>
+          </div>
+          <div class="task-card" style="--accent:#8FB8FF;--glow:rgba(125,183,232,.15)">
+            <div class="task-top"><span class="app-icon ic-wps"><span>W</span></span><div><div class="task-title"><span class="task-name">WPS Office</span><span class="state-pill"><i></i>虚拟屏运行中</span></div><div class="task-meta"><span>主窗口</span><span class="sep"></span><span>最近使用 · 18 分钟前</span></div></div></div>
+            <div class="task-bottom"><div class="task-tags"><span class="tag">未固定到首页</span><span class="tag">任务 1 个</span></div><div class="task-actions"><span class="btn-open"><svg class="ic"><use href="#i-arrow"/></svg>切回前台</span><span class="btn-stop"><svg class="ic"><use href="#i-power"/></svg>关闭</span></div></div>
+          </div>
+        </div>
+
+        <div class="guide">
+          <div class="guide-icon"><svg class="ic"><use href="#i-info"/></svg></div>
+          <div><div class="guide-title">这里的「关闭」只结束虚拟屏内的这一个任务</div><div class="guide-body">等同从最近任务划走它：<b>不会卸载应用、不会强制停止平板上的同一应用，也不会移除首页快捷方式。</b>只有应用卡死时，才需要长按任务卡片选择「强制停止」。</div></div>
+          <div class="guide-keys"><div class="keycap"><svg class="ic"><use href="#i-arrow"/></svg>点按卡片 / 切回前台 = 继续使用</div><div class="keycap"><svg class="ic"><use href="#i-power"/></svg>关闭 = 二次确认后移除该任务</div></div>
+        </div>
+        <div class="foot-note">虚拟屏真实任务<span><i></i></span>按最近使用排序<span><i></i></span>关闭后仍可从应用库重新打开</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 关闭任务二次确认 -->
+  <div class="overlay" data-screens="close">
+    <div class="dialog">
+      <div class="dialog-icon"><span class="app-icon ic-bili"><span>b</span></span><span class="dialog-badge badge-coral"><svg class="ic"><use href="#i-power"/></svg></span></div>
+      <div class="dialog-kicker">关闭虚拟屏任务</div>
+      <div class="dialog-title">关闭「哔哩哔哩」？</div>
+      <div class="dialog-body">将结束它在扩展虚拟屏中的任务，<b>未保存的播放或编辑进度可能丢失。</b></div>
+      <div class="dialog-note"><svg class="ic"><use href="#i-pin"/></svg><span><b>首页快捷方式会保留。</b>不会卸载应用，也不会强制停止平板上的同一应用。</span></div>
+      <div class="dialog-actions"><div class="btn-cancel">取消</div><div class="btn-danger"><svg class="ic"><use href="#i-power"/></svg>关闭任务</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 虚拟屏首页（长按确认） ================= -->
+<div class="screen home" data-screens="home unpin">
+  <div class="home-top">
+    <div class="home-brand"><div class="mark"><svg class="ic"><use href="#i-cast"/></svg></div><div><div class="home-brand-name">Y700 扩展桌面</div><div class="home-brand-sub">虚拟屏 3840×2160 · 60Hz</div></div></div>
+    <div class="home-right"><div class="pin-count"><svg class="ic"><use href="#i-pin"/></svg>已固定 4 / 12</div><div class="manage-btn"><svg class="ic"><use href="#i-edit"/></svg>整理首页</div></div>
+  </div>
+  <div class="clock-wrap"><div class="clock">14:24</div><div class="date-row"><span>12月21日 · 星期一</span><i></i><span>下午</span></div><div class="weather-line">虚拟屏已连接 · 平板触控直接操作</div></div>
+  <div class="home-tiles">
+    <div class="home-tile tile-bili"><div class="tile-pin"><svg class="ic"><use href="#i-pin"/></svg></div><span class="app-icon ic-bili"><span>b</span></span><div class="tile-label">哔哩哔哩</div></div>
+    <div class="home-tile tile-tencent"><div class="tile-pin"><svg class="ic"><use href="#i-pin"/></svg></div><span class="app-icon ic-tencent"><span>视</span></span><div class="tile-label">腾讯视频</div></div>
+    <div class="home-tile tile-hok"><div class="tile-pin"><svg class="ic"><use href="#i-pin"/></svg></div><span class="app-icon ic-hok"><span>王</span></span><div class="tile-label">王者荣耀</div></div>
+    <div class="home-tile tile-wechat"><div class="tile-pin"><svg class="ic"><use href="#i-pin"/></svg></div><span class="app-icon ic-wechat"><span>微</span></span><div class="tile-label">微信</div></div>
+  </div>
+  <div class="home-hint"><svg class="ic"><use href="#i-hand"/></svg><span><b>长按图标</b>只打开确认，不会直接把应用移出首页</span></div>
+  <div class="home-foot"><div class="left"><i></i>扩展投送 · 平板预览与电视同步显示</div><div>Y700 · 16:9 虚拟屏</div></div>
+
+  <!-- 取消固定二次确认 -->
+  <div class="overlay" data-screens="unpin">
+    <div class="dialog">
+      <div class="dialog-icon"><span class="app-icon ic-bili"><span>b</span></span><span class="dialog-badge badge-amber"><svg class="ic"><use href="#i-pin"/></svg></span></div>
+      <div class="dialog-kicker">首页快捷方式</div>
+      <div class="dialog-title">从首页移除「哔哩哔哩」？</div>
+      <div class="dialog-body">只会移除首页快捷方式。<b>应用仍保留在应用库，正在运行的任务也不会被关闭。</b></div>
+      <div class="dialog-note warm"><svg class="ic"><use href="#i-undo"/></svg><span>移除后可随时在应用库重新固定到首页。</span></div>
+      <div class="dialog-actions"><div class="btn-cancel">取消，保留</div><div class="btn-danger amber"><svg class="ic"><use href="#i-pin"/></svg>移除快捷方式</div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var view=new URLSearchParams(location.search).get('screen')||'library';
+  document.documentElement.setAttribute('data-view',view);
+  document.querySelectorAll('[data-screens]').forEach(function(el){
+    if(el.getAttribute('data-screens').split(/\s+/).indexOf(view)<0) el.style.display='none';
+  });
+  var runMode=(view==='tasks'||view==='close');
+  document.querySelectorAll('.nv-lib').forEach(function(el){el.classList.toggle('active',!runMode);});
+  document.querySelectorAll('.nv-run').forEach(function(el){el.classList.toggle('active',runMode);});
+  document.querySelectorAll('.cat-item').forEach(function(el){el.classList.toggle('active',!runMode&&el.classList.contains('cat-all'));});
+})();
+</script>
+</body>
+</html>
