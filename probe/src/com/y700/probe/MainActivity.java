@@ -634,6 +634,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     boolean pendingTap = false; // 单指按下先暂存，未超过 touchSlop 就抬手 = 合成一次干净的短点击；超过才作为拖动起点下发
     float rawDownX, rawDownY;
     int rawDownId = 0;
+    // 真实长按：手指停留 180ms 仍按住，就补发 DOWN，之后由应用自己的长按计时器正常触发（不破坏爆米花短点击）。
+    final Runnable pendingHoldTask = new Runnable() {
+        @Override public void run() {
+            if (!pendingTap || mirror == null) return;
+            int w = previewSv.getWidth(), ht = previewSv.getHeight();
+            if (w <= 0 || ht <= 0) return;
+            long now = SystemClock.uptimeMillis();
+            touchDownTime = now;
+            emitSyntheticDown(rawDownX, rawDownY, rawDownId, now, now, mirror, w, ht);
+            pendingTap = false;
+        }
+    };
     final float[] mvX = new float[10], mvY = new float[10];
     final int[] mvId = new int[10];
     int mvN = 0, mvAction = 0, mvIdx = 0;
@@ -685,6 +697,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             rawDownX = ev.getX(0);
             rawDownY = ev.getY(0);
             rawDownId = ev.getPointerId(0);
+            h.removeCallbacks(pendingHoldTask);
+            h.postDelayed(pendingHoldTask, 180);
             return;
         }
         if (pendingTap) {
@@ -697,6 +711,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 emitSyntheticDown(rawDownX, rawDownY, rawDownId, touchDownTime, now, m, w, ht);
                 pendingTap = false;
             } else if (masked == MotionEvent.ACTION_UP) {
+                h.removeCallbacks(pendingHoldTask);
                 long now = SystemClock.uptimeMillis();
                 touchDownTime = now;
                 emitSyntheticDown(rawDownX, rawDownY, rawDownId, now, now, m, w, ht);

@@ -297,9 +297,11 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             TextPaint kp = U.text(11.5f, 0xFF7F9B90, U.BOLD); kp.setTextAlign(Paint.Align.CENTER);
             c.drawText("首页快捷方式", cx, 291, kp);
             TextPaint tp = U.text(24, 0xFFF4F8F5, U.BOLD);
+            tp.setTextAlign(Paint.Align.CENTER);
             String title = "从首页移除「" + t.label + "」？";
             c.drawText(ellipsize(title, tp, 500), cx, 326, tp);
             TextPaint bp = U.text(14.5f, 0xFF9EB3A9, U.SANS);
+            bp.setTextAlign(Paint.Align.CENTER);
             c.drawText("只会移除首页快捷方式。应用仍保留在应用库，", cx, 365, bp);
             c.drawText("正在运行的任务也不会被关闭。", cx, 390, bp);
             tp.setTextAlign(Paint.Align.LEFT); bp.setTextAlign(Paint.Align.LEFT);
