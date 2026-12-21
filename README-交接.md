@@ -93,6 +93,8 @@
 
 **触控板模式已移除（v0.6 2026-12-21）**：`CastChrome` 删除“触控板”按钮、`onToggleInput` 监听与 `trackpad` 状态，右侧仅剩 `翻转界面(104×78) / 直接触控(124×78，恒高亮且点击不再切换) / 断开(104×78)`，间距12，位于 x1216..1572；`HomeView` 删除“输入方式”设置行及 `onInputMode/rInput`，设置卡高度292→244，“投送时会发生什么”第3条改为拔线仅暂停电视输出、播放继续。`MainActivity` 启动时强制 `inputMode=0` 并把旧 `y700.input=1` 归零；遗留触控板注入分支不可达。实测首页 OCR 只有逻辑密度与屏幕常亮两行，底栏 OCR 仅翻转界面/直接触控/断开，新翻转按钮中心点击可正常 1↔3 旋转且无 ViewRootImpl/CastChrome 跨线程异常。
 
+**投送亮屏策略与立即息屏（v0.6 2026-12-21）**：`y700.keep_awake` 默认改为 `false`（未写入偏好即关闭；旧显式 true 保留）；首页副标题关闭时显示“约2分钟无操作自动息屏，触屏恢复，投送不断”，打开则投送期间不自动息屏。投送期间 App 始终持 `FLAG_KEEP_SCREEN_ON` 由自己的 `CAST_IDLE_SLEEP_MS=120000` 接管空闲计时：任何主屏 `ACTION_DOWN`（预览、控制栏、应用面板）都重置；关闭时常亮空闲到点、或点击新增底栏“立即息屏”，调用 `sleepHostNow()`。**不再发 `KEYCODE_SLEEP`**：实测真正系统休眠会 Dozing 并让虚拟屏 `visibleRequested=false`、GL 无帧（即便持 Partial WakeLock 也没新帧）。最终方案由守护 `bl_off`/`bl_on` 只读写 `/sys/class/backlight/panel0-backlight/brightness`（保存原值4095并写0），系统保持 Awake；`Mirror.setHostScreenOn(false)` 在背光黑时跳过不可见平板预览提交，仍 `updateTexImage` 消费虚拟屏帧并绘电视，`pvAvg=0` 但 `tvAvg>0`、约27–29fps 连续。首次黑屏触摸由 `MainActivity.dispatchTouchEvent` 消费，不穿透成点击，只恢复背光并重置120秒；停止投送/onDestroy/守护 watchdog（App进程消失2秒内）恢复原亮度。实测开启按钮后8秒及自动120秒：亮度节点0、Wakefulness=Awake、投送/MPV PID不变、电视输出持续；触屏后亮度4095、日志 `touch on dark panel -> restore backlight; casting unchanged`，后续正常触控/预览恢复。底栏右侧最终为 翻转界面90 / 直接触控104 / 立即息屏82 / 断开88（gap8，x1184..1572），面板x424..1176不重叠。
+
 **调试广播**（`MainActivity.dbgReceiver`，adb 可远程切换）：
 ```
 adb shell "am broadcast -a com.y700.probe.DEBUG --ei mode 0"      # 0 基线 / 1 0.9s 心跳 / 2 60fps 心跳 / 3 显示系统栏 / 4 窗口不透明

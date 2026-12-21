@@ -62,6 +62,9 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     // 我们自己的浮层（应用面板/键盘）打开时，预览降到低帧率而不是完全停：
     // 停掉会让预览层变静止，反而触发"静止画面 → DPU 周期性垃圾帧"的闪屏。
     volatile int pvInterval = 1;   // 每 N 帧渲染一次预览，1 = 每帧
+    // 平板主屏熄灭时 SurfaceView 不再消费缓冲，继续 eglSwapBuffers 会阻塞整个 GL 线程（连电视也停）。
+    // 息屏前由 MainActivity 置 false：仍 updateTexImage 消费 VD 帧并绘制电视，只是跳过平板预览；亮屏恢复。
+    volatile boolean hostScreenOn = true;
     int pvCounter = 0;
     int frames = 0;
     long fpsT0;
@@ -79,6 +82,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     public void setPreviewInterval(int n) {
         pvInterval = Math.max(1, n);
+    }
+
+    public void setHostScreenOn(boolean on) {
+        hostScreenOn = on;
     }
 
     public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi) {
@@ -324,7 +331,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             // 先提交平板预览、再画电视：电视端 eglSwapBuffers 等缓冲/VSYNC 时不再拖住平板反馈
             long t1 = SystemClock.elapsedRealtimeNanos();
             int iv = pvInterval;
-            boolean doPv = pvEgl != null && pvSurface != null && pvSurface.isValid()
+            boolean doPv = hostScreenOn && pvEgl != null && pvSurface != null && pvSurface.isValid()
                     && (iv <= 1 || (pvCounter++ % iv) == 0);
             if (doPv) {
                 render(pvEgl, pvW, pvH);

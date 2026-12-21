@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -69,7 +70,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
     int inputMode = 0;     // 0: 直接触控, 1: 触控板
-    boolean keepAwake = true;
+    boolean keepAwake = false; // 默认关闭：投送约2分钟无触屏自动息屏但保持投送；开启=投送期间一直亮屏
+    static final long CAST_IDLE_SLEEP_MS = 120_000L;
+    PowerManager.WakeLock castWakeLock;
+    boolean screenIsOff = false;
+    boolean softScreenOff = false; // 本 App 的“立即息屏/空闲息屏”：只写面板背光0，系统保持 Awake，触屏只负责恢复背光
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
 
     long touchDownTime = 0;
@@ -85,9 +90,29 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && casting) {
-                log("screen off -> stop casting");
-                stopCasting("已息屏，投送已结束");
+            String a = intent == null ? null : intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(a)) {
+                screenIsOff = true;
+                h.removeCallbacks(castScreenIdle);
+                if (mirror != null) mirror.setHostScreenOn(false);
+                if (casting) {
+                    // 息屏不再结束投送：持有 CPU 部分唤醒锁，让解码、虚拟屏与 GL 预览持续运行。
+                    acquireCastWakeLock();
+                    log("screen off -> keep casting (VD/preview continue, partial wakelock)");
+                }
+            } else if (Intent.ACTION_SCREEN_ON.equals(a)) {
+                screenIsOff = false;
+                if (softScreenOff) {
+                    softScreenOff = false;
+                    Bridge.send("bl_on");
+                    log("hardware screen on -> restore soft-blanked panel backlight");
+                }
+                if (mirror != null) mirror.setHostScreenOn(true);
+                releaseCastWakeLock();
+                if (casting) {
+                    log("screen on -> casting still active; keepAwake=" + keepAwake);
+                    resetCastIdleTimer();
+                }
             }
         }
     };
@@ -205,7 +230,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 触控板模式及入口已移除：恒定直接触控，并把旧的 input=1 偏好归零
         inputMode = 0;
         if (prefs.getInt("input", 0) != 0) prefs.edit().putInt("input", 0).apply();
-        keepAwake = prefs.getBoolean("keep_awake", true);
+        // 新默认：投送时屏幕常亮关闭（未设置过偏好即为 false）；只有用户主动打开才常亮。
+        keepAwake = prefs.getBoolean("keep_awake", false);
         uiReversed = prefs.getBoolean("ui_reverse", false);
         applyUiOrientation();
 
@@ -244,6 +270,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void registerScreenReceiver() {
         try {
             IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOffReceiver, f, Context.RECEIVER_NOT_EXPORTED);
             else registerReceiver(screenOffReceiver, f);
             receiverRegistered = true;
@@ -364,6 +391,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             keepAwake = !keepAwake;
             prefs.edit().putBoolean("keep_awake", keepAwake).apply();
             applyKeepScreenOn();
+            resetCastIdleTimer();
             refreshHome();
         }
 
@@ -396,8 +424,93 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     void applyKeepScreenOn() {
-        if (keepAwake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // 投送期间始终先由本 App 管理亮屏窗口：常亮开=不自动休眠；常亮关=2分钟空闲计时到点后主动 host_sleep。
+        // 非投送状态不持有亮屏标志，首页遵循系统息屏策略。
+        if (casting) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    void acquireCastWakeLock() {
+        try {
+            if (castWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                castWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "y700:cast-screen-off");
+                castWakeLock.setReferenceCounted(false);
+            }
+            if (!castWakeLock.isHeld()) castWakeLock.acquire();
+        } catch (Throwable t) {
+            log("acquireCastWakeLock fail " + t);
+        }
+    }
+
+    void releaseCastWakeLock() {
+        try {
+            if (castWakeLock != null && castWakeLock.isHeld()) castWakeLock.release();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    final Runnable castScreenIdle = new Runnable() {
+        @Override
+        public void run() {
+            if (!casting || keepAwake || screenIsOff) return;
+            log("cast idle " + (CAST_IDLE_SLEEP_MS / 1000) + "s -> sleep host screen; virtual display/playback keep running");
+            sleepHostNow(false);
+        }
+    };
+
+    void resetCastIdleTimer() {
+        h.removeCallbacks(castScreenIdle);
+        if (casting && !keepAwake && !screenIsOff) h.postDelayed(castScreenIdle, CAST_IDLE_SLEEP_MS);
+    }
+
+    void sleepHostNow(boolean manual) {
+        if (!casting || screenIsOff) return;
+        h.removeCallbacks(castScreenIdle);
+        // 不发送 KEYCODE_SLEEP：那会让系统 Dozing，虚拟屏停止请求显示，MPV/GL 全体暂停。
+        // 改为只把平板面板背光写0；系统保持 Awake，虚拟屏/解码/GL 预览/电视输出全部继续，触控硬件仍可收到第一次唤醒触摸。
+        screenIsOff = true;
+        softScreenOff = true;
+        log("request panel backlight OFF (" + (manual ? "button" : "idle timeout") + "); casting/decoding keep running");
+        // 背光熄灭期间跳过不可见的平板预览提交，省 GPU/带宽；系统仍 Awake，虚拟屏消费与电视输出继续。
+        if (mirror != null) mirror.setHostScreenOn(false);
+        Bridge.send("bl_off");
+    }
+
+    void wakeFromSoftScreenOff() {
+        if (!softScreenOff) return;
+        softScreenOff = false;
+        screenIsOff = false;
+        if (mirror != null) mirror.setHostScreenOn(true);
+        Bridge.send("bl_on");
+        log("touch on dark panel -> restore backlight; casting unchanged");
+        resetCastIdleTimer();
+        updateChrome();
+    }
+
+    void restorePanelIfSoftOff(String why) {
+        if (!softScreenOff) return;
+        softScreenOff = false;
+        if (mirror != null) mirror.setHostScreenOn(true);
+        Bridge.send("bl_on");
+        log("restore panel backlight (" + why + ")");
+        screenIsOff = false;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN && casting) {
+            if (softScreenOff) {
+                // 黑屏状态下第一下触摸只负责点亮屏幕，不穿透成点击；亮后重新开始2分钟计时。
+                wakeFromSoftScreenOff();
+                return true;
+            }
+            if (!screenIsOff && !keepAwake) {
+                // 任何触屏操作（预览触控、控制栏、应用中心）都重置2分钟空闲计时。
+                resetCastIdleTimer();
+            }
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     void refreshHome() {
@@ -481,6 +594,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
         casting = true;
+        screenIsOff = false;
+        softScreenOff = false;
+        applyKeepScreenOn();
+        resetCastIdleTimer();
         previewReady = false;
         tvReady = false;
         tvSurface = null;
@@ -530,6 +647,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
         h.removeCallbacks(castTick);
+        h.removeCallbacks(castScreenIdle);
+        restorePanelIfSoftOff("stopCasting");
+        releaseCastWakeLock();
         panel.setVisibility(View.GONE);
         cursorView.clear();
         cursorView.setVisibility(View.GONE);
@@ -652,6 +772,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         @Override
         public void onRotateUi() {
             toggleUiOrientation();
+        }
+
+        @Override
+        public void onSleepNow() {
+            sleepHostNow(true);
         }
 
         @Override
@@ -1103,6 +1228,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     protected void onDestroy() {
         h.removeCallbacks(castTick);
         h.removeCallbacks(homeTick);
+        h.removeCallbacks(castScreenIdle);
+        restorePanelIfSoftOff("onDestroy");
+        releaseCastWakeLock();
         try {
             dm.unregisterDisplayListener(this);
         } catch (Throwable ignored) {

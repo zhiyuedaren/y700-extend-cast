@@ -22,7 +22,7 @@ public class HomeView extends View {
 
     Listener listener;
     int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
-    boolean keepAwake = true;
+    boolean keepAwake = false; // 默认关闭：投送约2分钟无操作自动息屏但不断投送，触屏恢复
     boolean externalConnected = false;
     boolean rootOk = false;
     String mainRes = "3040 × 1904";
@@ -283,7 +283,8 @@ public class HomeView extends View {
                 resolutionIdx == 0 ? "320 dpi" : (resolutionIdx == 1 ? "240 dpi" : "480 dpi"));
         // row2 屏幕常亮（触控板入口已移除：平板预览始终直接触控）
         rAwake.set(rx0 + 18, rowY + rowH, rx0 + rw - 18, rowY + rowH * 2);
-        drawRow(canvas, rx0 + 18, rowY + rowH, rw - 36, rowH, "投送时屏幕常亮", "锁屏 / 息屏自动退出投送", null);
+        drawRow(canvas, rx0 + 18, rowY + rowH, rw - 36, rowH, "投送时屏幕常亮",
+                keepAwake ? "投送期间保持亮屏，不自动息屏" : "约2分钟无操作自动息屏，触屏恢复，投送不断", null);
         float sw = 34, shh = 19;
         float swX = rx0 + rw - 18 - sw, swY = rowY + rowH + (rowH - shh) / 2f;
         if (keepAwake) {

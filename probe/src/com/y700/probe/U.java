@@ -206,6 +206,19 @@ final class U {
         c.drawPath(head, fill(color));
     }
 
+    /** 立即息屏：弯月图标（只关平板主屏，投送继续）。 */
+    static void iconSleep(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Path p = new Path();
+        p.moveTo(cx + 4.5f * k, cy - 9f * k);
+        p.cubicTo(cx - 4.5f * k, cy - 7f * k, cx - 8.5f * k, cy - 1f * k, cx - 5f * k, cy + 6f * k);
+        p.cubicTo(cx - 2f * k, cy + 11f * k, cx + 5f * k, cy + 11f * k, cx + 8.5f * k, cy + 6f * k);
+        p.cubicTo(cx + 3f * k, cy + 8f * k, cx - 2f * k, cy + 5f * k, cx - 2f * k, cy);
+        p.cubicTo(cx - 2f * k, cy - 4f * k, cx + 1f * k, cy - 7f * k, cx + 4.5f * k, cy - 9f * k);
+        p.close();
+        c.drawPath(p, fill(color));
+    }
+
     static void iconPlay(Canvas c, float cx, float cy, float s, int color) {
         float k = s / 24f;
         Path path = new Path();

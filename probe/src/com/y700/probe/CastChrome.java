@@ -19,7 +19,7 @@ import java.util.Locale;
  *  - y=900..1002（对应真机 194px 高）是整块石墨底控制台，只有一行，全部垂直居中：
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
- *      右侧：翻转界面 / 直接触控（唯一输入方式）/ 断开 三个大号圆角按钮（104/124/104×78）；触控板入口已移除
+ *      右侧：翻转界面 / 直接触控（唯一输入方式）/ 立即息屏 / 断开（90/104/82/88×78）；触控板入口已移除
  * 电视端不经过本 View，保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
@@ -29,6 +29,7 @@ public class CastChrome extends View {
         void onRecents();
         void onApps();
         void onRotateUi();
+        void onSleepNow();
         void onDisconnect();
     }
 
@@ -57,6 +58,7 @@ public class CastChrome extends View {
     final RectF rDeck = new RectF(0, DECK_TOP, DW, DH);
     final RectF rDisc = new RectF();
     final RectF rRotate = new RectF();
+    final RectF rSleep = new RectF();
     final RectF rBtnDirect = new RectF();
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
 
@@ -118,12 +120,14 @@ public class CastChrome extends View {
             x += 90f + gap;
         }
 
-        // 触控板入口已移除：右侧只保留 翻转界面 / 直接触控 / 断开，三颗按钮加宽、间距更舒展
-        float gap3 = 12f;
+        // 右侧四颗：翻转界面90 / 直接触控104 / 立即息屏82 / 断开88，gap8；总宽388，位于1184..1572。
+        // 触控板入口已移除，直接触控恒为唯一输入方式。
+        float gapR = 8f;
         float right = DW - 28f;
-        rDisc.set(right - 104f, top, right, top + h);
-        rBtnDirect.set(rDisc.left - gap3 - 124f, top, rDisc.left - gap3, top + h);
-        rRotate.set(rBtnDirect.left - gap3 - 104f, top, rBtnDirect.left - gap3, top + h);
+        rDisc.set(right - 88f, top, right, top + h);
+        rSleep.set(rDisc.left - gapR - 82f, top, rDisc.left - gapR, top + h);
+        rBtnDirect.set(rSleep.left - gapR - 104f, top, rSleep.left - gapR, top + h);
+        rRotate.set(rBtnDirect.left - gapR - 90f, top, rBtnDirect.left - gapR, top + h);
     }
 
     void bar(Canvas c, float x, float y, float w, float pct, int color) {
@@ -203,6 +207,18 @@ public class CastChrome extends View {
         rl.setTextAlign(Paint.Align.CENTER);
         c.drawText("翻转界面", rr.centerX(), rr.top + 60f, rl);
         rl.setTextAlign(Paint.Align.LEFT);
+
+        // 立即息屏：只关平板屏幕，虚拟屏/播放/触控注入继续；再次触屏即亮
+        RectF sr = rSleep;
+        boolean sp = pressed == 8;
+        U.rr(c, sr.left, sr.top, sr.width(), sr.height(), 20f, U.fill(sp ? 0x264ADEA8 : 0x0FFFFFFF));
+        U.rr(c, sr.left, sr.top, sr.width(), sr.height(), 20f, U.stroke(sp ? 0x804ADEA8 : 0x13FFFFFF, 1f));
+        int sfg = sp ? JADE_SOFT : 0xFFDDE9E3;
+        U.iconSleep(c, sr.centerX(), sr.top + 27f, 26f, sfg);
+        TextPaint sl = U.text(14.5f, sfg, U.MED);
+        sl.setTextAlign(Paint.Align.CENTER);
+        c.drawText("立即息屏", sr.centerX(), sr.top + 60f, sl);
+        sl.setTextAlign(Paint.Align.LEFT);
 
         RectF d = rDisc;
         boolean dp = pressed == 6;
@@ -332,6 +348,7 @@ public class CastChrome extends View {
         if (rBtnDirect.contains(x, y)) return 4;
         if (rDisc.contains(x, y)) return 6;
         if (rRotate.contains(x, y)) return 7;
+        if (rSleep.contains(x, y)) return 8;
         return -1;
     }
 
@@ -349,6 +366,7 @@ public class CastChrome extends View {
             case 4: break; // 只有直接触控模式，点击不再切换
             case 6: listener.onDisconnect(); break;
             case 7: listener.onRotateUi(); break;
+            case 8: listener.onSleepNow(); break;
             default: break;
         }
     }

@@ -51,6 +51,80 @@ public class Injector {
         System.out.println(s);
     }
 
+    // ---------------- 平板背光软息屏（保持系统 Awake，投送/解码/预览不停） ----------------
+    static final String PANEL_BL = "/sys/class/backlight/panel0-backlight/brightness";
+    static volatile int savedPanelBacklight = -1;
+    static volatile boolean blWatchStarted = false;
+
+    static boolean probeProcessAlive() {
+        Process pr = null;
+        try {
+            pr = new ProcessBuilder("/system/bin/sh", "-c", "pidof com.y700.probe").redirectErrorStream(true).start();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(pr.getInputStream()))) {
+                String s = br.readLine();
+                return s != null && s.trim().length() > 0;
+            }
+        } catch (Throwable t) {
+            return true; // 无法判断时宁可保留用户设置的熄屏，不误亮屏
+        } finally {
+            if (pr != null) try { pr.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+
+    static void startBacklightWatchdog() {
+        if (blWatchStarted) return;
+        blWatchStarted = true;
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(2000);
+                    if (savedPanelBacklight > 0 && !probeProcessAlive()) {
+                        log("backlight watchdog: App process gone, restoring panel brightness");
+                        setPanelBacklight(true);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "y700-backlight-watchdog");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** on=false: 保存原亮度并写0；on=true: 恢复原亮度（默认4095）。只写面板背光节点，不改系统休眠状态。 */
+    static synchronized void setPanelBacklight(boolean on) {
+        try {
+            File f = new File(PANEL_BL);
+            if (!on) {
+                if (savedPanelBacklight <= 0) {
+                    int cur = 0;
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f)))) {
+                        cur = Integer.parseInt(br.readLine().trim());
+                    } catch (Throwable ignored) {
+                    }
+                    savedPanelBacklight = cur > 0 ? cur : 4095;
+                }
+                try (FileOutputStream fo = new FileOutputStream(f)) {
+                    fo.write("0\n".getBytes("UTF-8"));
+                }
+                log("panel backlight OFF (saved=" + savedPanelBacklight + "); system stays Awake, casting continues");
+                startBacklightWatchdog();
+            } else {
+                if (savedPanelBacklight <= 0) {
+                    log("panel backlight restore skipped (not turned off by us)");
+                    return;
+                }
+                int restore = savedPanelBacklight;
+                try (FileOutputStream fo = new FileOutputStream(f)) {
+                    fo.write((restore + "\n").getBytes("UTF-8"));
+                }
+                savedPanelBacklight = -1;
+                log("panel backlight ON restored=" + restore);
+            }
+        } catch (Throwable t) {
+            log("panel backlight err on=" + on + " " + t);
+        }
+    }
+
     // ---------------- 整机负载采样（root 才能读 /proc/stat 与 kgsl sysfs） ----------------
     // App 无权读这些节点，守护每秒采样后原子写入应用私有目录 files/perf.txt 供 HUD 显示。
     static volatile File sharedDir;
@@ -313,6 +387,11 @@ public class Injector {
         } else if (cmd.equals("am0") && line.length() > 4) {
             final String rest = line.substring(4).trim();
             runAmAsync("/system/bin/am start --display 0 " + rest);
+        } else if (cmd.equals("bl_off")) {
+            // 只把平板面板背光写到0，保持系统 Awake/虚拟屏/解码/GL 预览继续；真正的 KEYCODE_SLEEP 会让系统暂停出帧。
+            setPanelBacklight(false);
+        } else if (cmd.equals("bl_on")) {
+            setPanelBacklight(true);
         } else if (cmd.equals("vd_clean") && p.length >= 2) {
             vdClean(Integer.parseInt(p[1]));
         } else if (cmd.equals("vd_tasks") && p.length >= 2) {
