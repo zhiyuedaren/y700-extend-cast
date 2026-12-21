@@ -56,6 +56,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     Mirror mirror;
     TvPresentation tvPres;
+    int tvDisplayId = -1; // 当前电视输出绑定的外接屏；拔线只摘电视输出，虚拟屏/preview 继续
     boolean casting = false;
     boolean previewReady = false;
     boolean tvReady = false;
@@ -403,6 +404,47 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
     };
 
+    // ---------------- 电视输出热插拔 ----------------
+    // 只负责外接屏 Presentation 的挂载/摘除；虚拟屏由 Mirror 独立持有，绝不因电视端断开而停止。
+    void attachTvPresentation() {
+        Display ext = findExternal();
+        if (!casting || ext == null) return;
+        int did = ext.getDisplayId();
+        if (tvPres != null && tvDisplayId == did) return;
+        if (tvPres != null) detachTvPresentation("switch display " + tvDisplayId + "->" + did);
+        tvReady = false;
+        tvSurface = null;
+        tvDisplayId = did;
+        try {
+            Context ctx = createDisplayContext(ext);
+            TvPresentation p = new TvPresentation(ctx, ext);
+            tvPres = p;
+            p.show();
+            log("Presentation.show ok display=" + did + " (virtual display untouched)");
+        } catch (Throwable t) {
+            Log.e(TAG, "Presentation fail", t);
+            log("Presentation attach fail display=" + did + " " + t + " -> keep casting");
+            tvPres = null;
+            tvDisplayId = -1;
+            tvReady = false;
+            tvSurface = null;
+            if (mirror != null) mirror.setTvSurface(null, 0, 0);
+        }
+    }
+
+    void detachTvPresentation(String why) {
+        TvPresentation old = tvPres;
+        tvPres = null;
+        tvDisplayId = -1;
+        tvReady = false;
+        tvSurface = null;
+        if (mirror != null) mirror.setTvSurface(null, 0, 0);
+        if (old != null) {
+            try { old.dismiss(); } catch (Throwable ignored) { }
+        }
+        if (casting) log("TV output detached (" + why + "); casting/VD continues on preview");
+    }
+
     // ---------------- 投送 ----------------
     void startCasting() {
         if (casting) return;
@@ -414,6 +456,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         previewReady = false;
         tvReady = false;
         tvSurface = null;
+        tvDisplayId = -1;
         vdId = -1;
         panel.setVisibility(View.GONE);
         cursorView.clear();
@@ -425,17 +468,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         panel.prepare(); // 预热应用列表，第一次点"应用"立刻出
         log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " input=" + inputMode);
         if (ext != null) {
-            try {
-                Context ctx = createDisplayContext(ext);
-                tvPres = new TvPresentation(ctx, ext);
-                tvPres.show();
-                log("Presentation.show ok");
-            } catch (Throwable t) {
-                Log.e(TAG, "Presentation fail", t);
-                toast("无法在外接屏显示：" + t.getMessage());
-                stopCasting(null);
-                return;
-            }
+            attachTvPresentation();
         } else {
             log("startCasting: no external display -> preview-only mode (virtual display + tablet preview + touch inject)");
         }
@@ -482,12 +515,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (oldVd > 0) h.postDelayed(m::stop, 350);
             else m.stop();
         }
-        if (tvPres != null) {
-            try {
-                tvPres.dismiss();
-            } catch (Throwable ignored) {
-            }
-            tvPres = null;
+        // 显式断开：清理电视输出（镜像即将 stop）
+        TvPresentation oldPres = tvPres;
+        tvPres = null;
+        tvDisplayId = -1;
+        if (oldPres != null) {
+            try { oldPres.dismiss(); } catch (Throwable ignored) { }
         }
         previewReady = false;
         tvReady = false;
@@ -903,15 +936,25 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public void onDisplayAdded(int displayId) {
+        log("display added " + displayId + " casting=" + casting + " tvPres=" + (tvPres != null) + " tvDisp=" + tvDisplayId);
+        if (casting) {
+            Display ext = findExternal();
+            if (ext != null && (tvPres == null || tvDisplayId != ext.getDisplayId())) attachTvPresentation();
+        }
         refreshHome();
         refreshBeat();
     }
 
     @Override
     public void onDisplayRemoved(int displayId) {
-        log("display removed " + displayId);
-        if (casting && findExternal() == null) {
-            stopCasting("外接显示器已断开");
+        log("display removed " + displayId + " casting=" + casting + " tvDisp=" + tvDisplayId);
+        // 热拔线：只摘电视输出；虚拟屏、播放任务、平板预览与触控全部继续。重新插线由 onDisplayAdded 自动接回。
+        if (casting && tvPres != null && (tvDisplayId == displayId || findExternal() == null)) {
+            detachTvPresentation("display removed " + displayId);
+        }
+        if (casting) {
+            Display ext = findExternal();
+            if (ext != null && tvPres == null) attachTvPresentation();
         }
         refreshHome();
         refreshBeat();
@@ -919,6 +962,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public void onDisplayChanged(int displayId) {
+        if (casting && displayId == tvDisplayId && tvPres != null) {
+            log("external display changed " + displayId);
+        }
         refreshHome();
     }
 
@@ -1037,12 +1083,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             mirror.stop();
             mirror = null;
         }
-        if (tvPres != null) {
-            try {
-                tvPres.dismiss();
-            } catch (Throwable ignored) {
-            }
-            tvPres = null;
+        TvPresentation oldOnDestroy = tvPres;
+        tvPres = null;
+        tvDisplayId = -1;
+        if (oldOnDestroy != null) {
+            try { oldOnDestroy.dismiss(); } catch (Throwable ignored) { }
         }
         casting = false;
         super.onDestroy();
@@ -1094,6 +1139,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             sv.getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
+                    if (tvPres != TvPresentation.this || !casting) return; // 忽略已卸载旧 Presentation 的迟到回调
                     log("tv surface created " + holder.getSurfaceFrame().width() + "x" + holder.getSurfaceFrame().height());
                     tvSurface = holder.getSurface();
                     tvW = holder.getSurfaceFrame().width();
@@ -1104,6 +1150,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
                 @Override
                 public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                    if (tvPres != TvPresentation.this || !casting) return;
                     tvSurface = holder.getSurface();
                     tvW = width;
                     tvH = height;
@@ -1112,7 +1159,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
-                    log("tv surface destroyed");
+                    if (tvPres != TvPresentation.this) return;
+                    log("tv surface destroyed casting=" + casting);
                     tvReady = false;
                     tvSurface = null;
                     if (mirror != null) mirror.setTvSurface(null, 0, 0);

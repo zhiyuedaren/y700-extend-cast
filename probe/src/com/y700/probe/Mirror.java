@@ -127,6 +127,11 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             tvSurface = s;
             tvW = w;
             tvH = h;
+            // 热拔线：只销毁电视 EGLSurface，绝不触碰虚拟屏/预览/EGLContext，下一帧继续输出平板预览。
+            if (s == null || !s.isValid()) {
+                detachTv();
+                return;
+            }
             attachTv();
             if (running && dpy != null) drawFrameInternal(false);
         });
@@ -249,13 +254,23 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
     }
 
+    void detachTv() {
+        if (tvEgl == null) return;
+        try {
+            if (dpy != null && pb != null && pb != EGL14.EGL_NO_SURFACE && ctx != null) {
+                EGL14.eglMakeCurrent(dpy, pb, pb, ctx);
+            }
+            EGL14.eglDestroySurface(dpy, tvEgl);
+        } catch (Throwable t) {
+            Log.e(TAG, "detachTv", t);
+        }
+        tvEgl = null;
+        log("tv surface detached; virtual display/preview continue");
+    }
+
     void attachTv() {
         if (ctx == null || tvSurface == null || !tvSurface.isValid()) return;
-        if (tvEgl != null) {
-            EGL14.eglMakeCurrent(dpy, pb, pb, ctx);
-            EGL14.eglDestroySurface(dpy, tvEgl);
-            tvEgl = null;
-        }
+        if (tvEgl != null) detachTv();
         try {
             int[] a = {EGL14.EGL_NONE};
             tvEgl = EGL14.eglCreateWindowSurface(dpy, cfg, tvSurface, a, 0);

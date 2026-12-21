@@ -1179,11 +1179,67 @@ public class Injector {
                 }
             }
             runAmAsync("/system/bin/am start --display " + vd + " --windowingMode 1 " + rest);
+            // 热回插电视后，系统可能把新 Activity 错误投到外接屏（--display <vd> 被忽略）；以实际任务落点为准纠正回 VD。
+            if (pkg != null) ensureLaunchOnVd(vd, pkg, rest);
             if (pipSaved != null && !pipSaved.isEmpty()) {
                 try { Thread.sleep(800); } catch (InterruptedException ignored) { }
                 restorePipAfterHome(pipSaved);
             }
         }, "am-launch").start();
+    }
+
+    /** 核对本次启动的真实任务落点：系统把新任务放到了主屏/外接屏时迁回目标 VD；仅针对 -n 指定的组件。 */
+    static void ensureLaunchOnVd(int vd, String pkg, String rest) {
+        boolean own = "com.y700.probe".equals(pkg);
+        String onlyCls = own ? ("com.y700.probe." + (rest.contains("DeskActivity") ? "DeskActivity" : "")) : null;
+        if (onlyCls != null && "com.y700.probe.".equals(onlyCls)) return; // 不干预其他自身 Activity
+        try {
+            Object svc = atmService();
+            java.lang.reflect.Method mv = findMethod(svc, "moveRootTaskToDisplay", 2);
+            if (mv == null) return;
+            android.hardware.display.DisplayManager dm = ctx().getSystemService(android.hardware.display.DisplayManager.class);
+            long end = SystemClock.uptimeMillis() + 1300;
+            while (SystemClock.uptimeMillis() < end) {
+                boolean foundOnVd = false;
+                for (Object t : tasksOnDisplay(svc, vd)) {
+                    android.content.ComponentName cn = componentOfTask(t);
+                    if (cn != null && pkg.equals(cn.getPackageName()) && (onlyCls == null || onlyCls.equals(cn.getClassName()))) {
+                        foundOnVd = true;
+                        break;
+                    }
+                }
+                if (foundOnVd) return;
+                int moved = 0;
+                if (dm != null) {
+                    for (android.view.Display d : dm.getDisplays()) {
+                        int did = d.getDisplayId();
+                        if (did == vd) continue;
+                        for (Object t : tasksOnDisplay(svc, did)) {
+                            android.content.ComponentName cn = componentOfTask(t);
+                            if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                            if (onlyCls != null && !onlyCls.equals(cn.getClassName())) continue;
+                            int tid = taskIdOf(t);
+                            if (tid <= 0) continue;
+                            try {
+                                mv.invoke(svc, tid, vd);
+                                moved++;
+                                log("am post-move task=" + tid + " pkg=" + pkg + " " + did + "->" + vd);
+                            } catch (Throwable e) {
+                                log("am post-move err task=" + tid + " " + e);
+                            }
+                        }
+                    }
+                }
+                if (moved > 0) {
+                    Thread.sleep(120);
+                    return;
+                }
+                Thread.sleep(70);
+            }
+            log("am post-check timeout pkg=" + pkg + " vd=" + vd);
+        } catch (Throwable t) {
+            log("am post-move fail " + t);
+        }
     }
 
     static void runAmAsync(final String cmd) {        log("exec " + cmd);
