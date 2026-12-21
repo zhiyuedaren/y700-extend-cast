@@ -193,7 +193,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             c.drawText("虚拟屏已连接 · 平板触控直接操作", 68, 296, U.text(13.5f, 0xFF6F8B7E, U.SANS));
 
             // 固定应用磁贴
-            float tw = 166, th = 184, gap = 26, top = 338;
+            // 首页磁贴保持正方形；正常状态不画右上角图钉，仅“整理首页”模式显示 − 移除入口
+            float tw = 176, th = 176, gap = 26, top = 338;
             float total = tiles.size() * tw + Math.max(0, tiles.size() - 1) * gap;
             maxScrollX = Math.max(0, total - (1280 - 56));
             if (scrollX > maxScrollX) scrollX = maxScrollX;
@@ -216,7 +217,7 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 U.rr(c, x, top, tw, th, 30, tp);
                 U.rr(c, x, top, tw, th, 30, U.stroke(t.pressed ? 0xAA7BEBC2 : 0x1DFFFFFF, t.pressed ? 2f : 1f));
                 // 图标
-                float icx = x + tw / 2f, icy = top + 95;
+                float icx = x + tw / 2f, icy = top + 88;
                 if (t.icon != null) {
                     try {
                         Drawable d = t.icon;
@@ -231,17 +232,13 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 String lbl = t.label;
                 while (lbl.length() > 1 && lp.measureText(lbl) > tw - 22) lbl = lbl.substring(0, lbl.length() - 1);
                 if (!lbl.equals(t.label)) lbl += "…";
-                c.drawText(lbl, icx, top + 155, lp); lp.setTextAlign(Paint.Align.LEFT);
-                // 右上角图钉；整理模式变为珊瑚红 − 移除按钮
-                float bx = x + tw - 39, by = top + 12;
+                c.drawText(lbl, icx, top + 149, lp); lp.setTextAlign(Paint.Align.LEFT);
+                // 正常状态不显示任何角标；只有进入“整理首页”模式后才出现珊瑚红 −
                 if (editMode) {
+                    float bx = x + tw - 39, by = top + 12;
                     U.rr(c, bx, by, 27, 27, 9, U.fill(0xFF3B1C19));
                     U.rr(c, bx, by, 27, 27, 9, U.stroke(0x99FF7A76, 1));
                     U.iconClose(c, bx + 13.5f, by + 13.5f, 14, 0xFFFFB0AA);
-                } else {
-                    U.rr(c, bx, by, 27, 27, 9, U.fill(0x6B05110D));
-                    U.rr(c, bx, by, 27, 27, 9, U.stroke(0x367BEBC2, 1));
-                    U.iconPin(c, bx + 13.5f, by + 13.5f, 14, COL_JADE_SOFT());
                 }
             }
             if (maxScrollX > 1) {
