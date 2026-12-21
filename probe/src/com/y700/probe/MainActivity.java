@@ -244,9 +244,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     /**
-     * 预览严格保持 16:9、底部对齐：屏幕比 16:9 更高（Y700 是 16:10）时，
-     * 多出来的高度全部留给顶部 HUD，视频从 HUD 下沿一直铺到屏幕底边，
-     * 再由底部控制台半透明覆盖，绝不再把 16:9 缓冲拉伸成 16:10。
+     * v0.5：预览严格保持 16:9、顶部对齐。Y700 主屏 3040×1904（16:10），
+     * 16:9 视频占顶部 3040×1710，下面多出的 194px 全部留给石墨底一体控制台
+     * （状态指标 + 操作按钮）。视频区域零遮挡、零拉伸、零裁切；电视端仍是纯 16:9 满屏。
      */
     void fitPreview16x9() {
         if (previewSv == null || castRoot == null) return;
@@ -260,19 +260,19 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         ViewGroup.LayoutParams raw = previewSv.getLayoutParams();
         if (!(raw instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-        int g = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        int g = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         if (lp.width == pw && lp.height == ph && lp.gravity == g && lp.topMargin == 0 && lp.bottomMargin == 0) {
-            log("preview fit 16:9 ok " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+            log("preview fit 16:9 top ok " + pw + "x" + ph + " (root " + w + "x" + h + ")");
             return;
         }
-        log("preview refit 16:9 " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+        log("preview refit 16:9 top " + pw + "x" + ph + " (root " + w + "x" + h + ")");
         lp.width = pw;
         lp.height = ph;
         lp.gravity = g;
         lp.topMargin = 0;
         lp.bottomMargin = 0;
         previewSv.setLayoutParams(lp);
-        log("preview fit 16:9 " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+        log("preview fit 16:9 top " + pw + "x" + ph + " (root " + w + "x" + h + ")");
     }
 
     void buildCastView() {
@@ -288,7 +288,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             initPh = initH;
             initW = Math.round(initH * 16f / 9f);
         }
-        castRoot.addView(previewSv, new FrameLayout.LayoutParams(initW, initPh, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        castRoot.addView(previewSv, new FrameLayout.LayoutParams(initW, initPh, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         castRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitPreview16x9());
         // 预览用精确 16:9 的低分辨率缓冲（1600×900），SurfaceView 也按 16:9 布局：
         // 合成器只做等比放大，不产生任何纵向拉伸；电视/平板共用同一帧 16:9 画面。
@@ -328,7 +328,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         chrome = new CastChrome(this);
         chrome.setListener(chromeListener);
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
-        // v0.4：视频 16:9 底部对齐从 HUD 下沿铺到底边；控制台以半透明浮层叠在画面底部，不再预留底部黑带
+        // v0.5：视频 16:9 顶部对齐（y=0..1710），底部 194px 是独立石墨控制台，完全在视频之外、不遮挡任何画面
 
         panel = new AppPanel(this);
         panel.setListener(panelListener);
@@ -516,7 +516,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
-        String kind = vw >= 3840 ? "4K UHD" : (vw >= 2560 ? "QHD" : "FHD");
         float hz = 60f;
         Display ext = findExternal();
         if (ext != null) {
@@ -526,14 +525,14 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }
         }
         if (hz < 1f) hz = 60f;
-        String sub = kind + " · " + Math.round(hz) + "Hz";
+        String outUnit = Math.round(hz) + "Hz";
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         Display d0 = getWindowManager().getDefaultDisplay();
         DisplayMetrics m0 = new DisplayMetrics();
         d0.getRealMetrics(m0);
         String chip = "主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
-        chrome.setState(inputMode == 1, out, sub, fps, renderMs, Perf.gpu, Perf.cpu, chip);
+        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu, chip);
     }
 
     // ---------------- Mirror.Listener ----------------

@@ -14,7 +14,7 @@
 3. **输入法（2026-12-21 改版）**：投送期间**不再修改系统默认输入法**，不再自动切 LatinIME；虚拟屏里的输入框会直接弹出用户当前的系统输入法（实测微信输入法、ZUI 自带输入法均可输入），预览同步显示并用触摸操作。底部自绘键盘按钮已移除，`KbdView.java` 仅作为未挂载的旧方案保留。详见 2 节与 7 节坑位 12。
 4. 构建工具链统一在 `D:\dev\tools`（JDK17 + Android SDK + adb，各项目共用，已配用户环境变量与 PATH，见第 4 节）；签名密钥 `.tools/debug.keystore` 随仓库附带，保持签名一致，可直接 `install -r` 覆盖安装。
 5. 与用户的协作约定：**每 ≤10 分钟汇报一次进度**；**保持平板常亮**（息屏会触发退出投送）；用户常不在电脑前，验证画面用 `adb exec-out screencap` 或 `python tools/eyes.py`（见第 5 节）。
-6. **文档时点提醒**：`docs/设计文档-v0.3.md` 是 12-16 的设计稿，部分已被实现取代（「兼容镜像 / 改分辨率」整个方案已移除；虚拟屏改为由 root 守护进程创建的受信任虚拟屏；首页只保留「开始扩展投送」）。**以本文件与源码为准**；`ui/mockup-v0.3.html` 也只是早期原型，当前界面视觉以 `ui/preview-v0.4.html` 与源码为准。
+6. **文档时点提醒**：`docs/设计文档-v0.3.md` 是 12-16 的设计稿，部分已被实现取代（「兼容镜像 / 改分辨率」整个方案已移除；虚拟屏改为由 root 守护进程创建的受信任虚拟屏；首页只保留「开始扩展投送」）。**以本文件与源码为准**；`ui/mockup-v0.3.html` 也只是早期原型，当前界面视觉以 `ui/preview-v0.5.html` 与源码为准（`preview-v0.4.*` 是上一版设计稿）。
 
 ---
 
@@ -33,11 +33,11 @@
   - 守护进程用 `ServiceManager.addService("y700vd", binder)` 注册自定义 Binder：`code 1` = 创建 VD（入参 App 的 `Surface`、w、h、dpi，返回 displayId），`code 2` = 释放 VD。
   - App 侧 `VdBridge` 负责等待/调用该 Binder；守护进程通过广播 `com.y700.probe.HANDOVER`（`VdReceiver`）把 Binder 交到 App 进程（App 直接 `getService` 被 hidden API 拦，`ContentProvider.call` 通道也被系统拒——`VdProvider.java` 是早期尝试，**未在 Manifest 注册、已弃用**）。App 投送前发 `need_binder` 触发交接。
 - **分辨率**：可选 2560×1440@320 dpi（默认）、1920×1080@240、3840×2160@480（`resolutionIdx` 0/1/2，存 `SharedPreferences("y700")` 的 `res`）。
-- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×900（严格 16:9）**，`SurfaceView` 也按 16:9 布局并底部对齐（Y700 上实测 view `3040×1710`，缓冲到屏幕横纵缩放同为 1.9×，不拉伸），交给合成器等比放大（省 GPU）；打开应用面板时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。每帧**先提交预览、再渲染电视**，`glmirror` 线程为显示优先级，避免电视端 `eglSwapBuffers` 等 VSYNC 拖住预览；每秒日志输出逐帧统计（`fps= n= ivAvg= p50= p95= max= >20ms= >34ms= qAvg= qMax= tvAvg= tvMax= tvSwapAvg= tvSwapMax= pvAvg= pvMax= pvSwapAvg= pvSwapMax=`），4K 电视实测稳态 60fps、无 >20ms 长帧。
-- **v0.4「石墨墨绿」UI（2026-12-21 已落地）**：全局配色从荧光黄绿 `#C9F43F` + 冷蓝黑改为青玉绿 `#4ADEA8` + 玄墨 `#0A0F0E` / 石墨绿 `#141D1A`；绿色只用于主操作、在线、选中和正常负载，普通控件中性灰白，信息/提醒/危险分别用 `#7DB7E8` / `#F2B866` / `#FF7A76`。`U.java` 定义色板，`HomeView` / `AppPanel` / `DeskActivity` / `CursorView` 同步换色。
-  - `CastChrome.java` 重写为 1600×1002 虚拟画布的悬浮层：顶部玻璃 HUD 显示输出（分辨率/刷新率）、实时帧率、**渲染负载**（`Mirror.renderMs`，单帧电视+预览耗时/16.7ms）、**GPU/CPU 负载**、主屏未改动；负载颜色 <70% 青玉绿、70–90% 琥珀、>90% 珊瑚红。
-  - 底部为通栏控制台：左侧 返回/主页/多任务/应用，中间当前输入模式提示，右侧 直接触控/触控板 分段开关 + 断开。只有 HUD 与控制台区域消费触摸，其余穿透给预览。
-  - **画面严格 16:9、不拉伸**：`MainActivity.fitPreview16x9()` 按 `SurfaceView` 实际区域计算 16:9 并底部对齐。Y700 主屏 3040×1904（16:10）比 16:9 高的 194px 全部留给顶部 HUD 底带（HUD 位于 y=18..102 虚拟坐标），视频从 HUD 下沿（物理 y=194）铺到屏幕底边（虚拟 y=102..1002，1600×900），底部控制台以渐变暗角 + 半透明玻璃叠在视频下沿，不再为底部预留黑带（已删除 `MainActivity.reserveChromeSpace`）。不要再用 `match_parent(-1,-1)` 铺满 `SurfaceView` 或改动 1600×900 缓冲，否则会重犯纵向拉伸。设计稿/预览见 `ui/preview-v0.4.html`、`ui/preview-v0.4-*.png`。
+- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×900（严格 16:9）**，`SurfaceView` 也按 16:9 布局并**顶部对齐**（Y700 上实测 view `3040×1710` 位于 y=0..1710，缓冲到屏幕横纵缩放同为 1.9×，不拉伸），交给合成器等比放大（省 GPU）；打开应用面板时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。每帧**先提交预览、再渲染电视**，`glmirror` 线程为显示优先级，避免电视端 `eglSwapBuffers` 等 VSYNC 拖住预览；每秒日志输出逐帧统计（`fps= n= ivAvg= p50= p95= max= >20ms= >34ms= qAvg= qMax= tvAvg= tvMax= tvSwapAvg= tvSwapMax= pvAvg= pvMax= pvSwapAvg= pvSwapMax=`），4K 电视实测稳态 60fps、无 >20ms 长帧。
+- **v0.5「石墨墨绿」UI（2026-12-21 已落地）**：全局配色从荧光黄绿 `#C9F43F` + 冷蓝黑改为青玉绿 `#4ADEA8` + 玄墨 `#0A0F0E` / 石墨绿 `#141D1A`；绿色只用于主操作、在线、选中和正常负载，普通控件中性灰白，信息/提醒/危险分别用 `#7DB7E8` / `#F2B866` / `#FF7A76`。`U.java` 定义色板，`HomeView` / `AppPanel` / `DeskActivity` / `CursorView` 同步换色。
+  - **画面严格 16:9、顶部对齐、视频区域零遮挡**：`MainActivity.fitPreview16x9()` 把 `SurfaceView` 设为屏幕顶部的 16:9 区域（Y700 实测 `3040×1710`，缓冲固定 `1600×900`，横纵同为 1.9×）。主屏 3040×1904（16:10）比 16:9 多的 **194px 全部留给底部一体控制台**；不再有顶部 HUD，也没有任何渐变/按钮/文字压在视频上。电视端不经过 `CastChrome`，仍是纯 16:9 满屏。不要再用 `match_parent(-1,-1)` 铺满 `SurfaceView` 或改动 1600×900 缓冲，否则会重犯纵向拉伸。
+  - `CastChrome.java` 重写为 1600×1002 虚拟画布上的**底部一体控制台**（虚拟 y=900..1002，物理 y=1710..1904，高 194px）：整块不透明石墨底 + 顶部 1px 青玉描边，分两行。状态行：品牌状态、输出分辨率/刷新率、实时帧率（≥59.5 显示青玉绿 + “稳定”）、**渲染负载**（`Mirror.renderMs`，单帧电视+预览耗时/16.7ms）、**GPU/CPU 负载**、主屏未改动胶囊；负载颜色 <70% 青玉绿、70–90% 琥珀、>90% 珊瑚红。操作行：左侧 返回/主页/多任务/应用，中间当前输入模式与手势提示，右侧 直接触控/触控板 分段开关 + 断开。
+  - `CastChrome` 只在底部控制台区域绘制并消费触摸；视频区域触摸直接落到预览 `SurfaceView`。设计稿/预览见 `ui/preview-v0.5.html`、`ui/preview-v0.5-cast.png`（`preview-v0.4.*` 为上一版顶部 HUD + 悬浮底栏，已废弃）。
 - **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（投送开始后自动启动 `DeskActivity` 作为 VD 桌面）。
 - **输入回传**：App 把预览坐标按比例映射为 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（`Bridge`；App 创建，root `ksu` 域可读），守护进程读取后反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入。
   - 直接触控：多指 `mt`；MOVE 事件每 vsync 合并一次再发（`coalesceMove`，可用 DEBUG 广播关）。
@@ -112,7 +112,7 @@ y700-extend-cast/
 │     ├─ Injector.java         ← root 守护进程：FIFO、注入、input 画像、旧 IME 备份清理、整机负载采样 perf.txt、y700vd Binder 服务、am、vd_clean、诊断命令
 │     ├─ Perf.java             ← 读取守护写入的 files/perf.txt（GPU/CPU 负载）
 │     ├─ Bridge.java           ← App 侧 FIFO 客户端（单例、自动重连、发送队列）
-│     ├─ CastChrome.java       ← v0.4 顶部玻璃 HUD（输出/帧率/渲染/GPU/CPU）+ 底部通栏控制台（导航/手势提示/输入分段开关/断开）
+│     ├─ CastChrome.java       ← v0.5 底部一体控制台（状态行：输出/帧率/渲染/GPU/CPU；操作行：导航/手势提示/输入分段开关/断开），只在视频下方绘制与接收触摸
 │     ├─ KbdView.java          ← 旧自绘键盘（ASCII，发 txt/key），已不挂载，仅留作回退参考
 │     ├─ AppPanel.java         ← 应用抽屉 + 最近任务（tabs、上下滑动惯性滚动、长按固定/取消固定、近期 ✕ 移除）
 │     ├─ Recents.java          ← 最近启动应用，最多 8 个（`SharedPreferences("y700")` key `recents`）
@@ -120,7 +120,7 @@ y700-extend-cast/
 │     ├─ DeskPins.java         ← 首页固定应用列表（`SharedPreferences("y700")` key `desk_pins`）
 │     ├─ CursorView.java       ← 触控板模式的指针浮层
 │     ├─ PadTestActivity.java  ← VD 上验证触控/按键/文字的测试页
-│     └─ U.java                ← 自绘 UI 工具与 v0.4 石墨墨绿调色板（颜色/图标/负载颜色语义/圆角/文字）
+│     └─ U.java                ← 自绘 UI 工具与 v0.4 起沿用的石墨墨绿调色板（颜色/图标/负载颜色语义/圆角/文字）
 ├─ module/y700ext/             ← 推送到设备 /data/adb/modules/y700ext/
 │  ├─ module.prop
 │  ├─ service.sh               ← 开机：等待启动完成、常亮、清理残留 wm size/density、放行 appops、起守护；守护循环保活 + DP-1 插入时拉起 App(auto)

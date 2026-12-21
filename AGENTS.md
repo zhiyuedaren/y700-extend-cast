@@ -7,9 +7,9 @@
   App（`com.y700.probe`）→ root 守护进程 `Injector` 经 `y700vd` Binder 创建**受信任虚拟屏**（`TRUSTED | PUBLIC | OWN_CONTENT_ONLY`）→ App 全屏跑在 VD → `Mirror.java` 同帧画到电视 `Presentation`（满屏 16:9）+ 平板预览（严格 16:9，缓冲 1600×900，不拉伸）→ 预览触控/触控板写 FIFO → 守护进程注入回 VD；文字输入用虚拟屏内的系统输入法（微信/ZUI 自带），App 不改默认输入法。
 - **主屏 3040×1904@440 一律不改**（`wm size/density` 的「兼容镜像」方案已整体移除；`service.sh` 开机 reset 只是兜底清理）。
 - 源码：`probe/src/com/y700/probe/*.java`（19 个文件，无 Gradle，手写构建）；模块/守护：`module/y700ext/`；设计/原型：`docs/`、`ui/`（12-16 的稿，部分已过时）。
-- 常见入口：`MainActivity.java`（主页+投送容器、DEBUG 广播、auto 自动投送）、`HomeView.java`（首页）、`Mirror.java`（渲染+建 VD）、`VdBridge/VdReceiver/VdGuard`（Binder 交接与 VD 守卫）、`Injector.java`（FIFO 协议/注入/旧版 IME 备份清理）、`AppPanel.java`（应用抽屉+最近任务）、`DeskActivity.java`/`DeskPins.java`（VD 桌面+固定列表）、`KbdView.java`（旧自绘键盘，已停用未挂载）、`CastChrome.java`（顶部负载 HUD + 底部通栏控制台）、`Perf.java`（读取 GPU/CPU 负载）。
+- 常见入口：`MainActivity.java`（主页+投送容器、DEBUG 广播、auto 自动投送）、`HomeView.java`（首页）、`Mirror.java`（渲染+建 VD）、`VdBridge/VdReceiver/VdGuard`（Binder 交接与 VD 守卫）、`Injector.java`（FIFO 协议/注入/旧版 IME 备份清理）、`AppPanel.java`（应用抽屉+最近任务）、`DeskActivity.java`/`DeskPins.java`（VD 桌面+固定列表）、`KbdView.java`（旧自绘键盘，已停用未挂载）、`CastChrome.java`（底部一体控制台：状态指标 + 操作按钮）、`Perf.java`（读取 GPU/CPU 负载）。
 - 关键设置：`SharedPreferences("y700")`：`res`（分辨率 0/1/2）、`input`（0 直接触控/1 触控板）、`keep_awake`、`desk_pins`、`recents`。
-- UI v0.4「石墨墨绿」：`U.java` 青玉绿 `#4ADEA8` + 玄墨/石墨底；`CastChrome.java` 是 1600×1002 虚拟画布，顶部 HUD 显示输出/帧率/渲染负载/GPU/CPU，底部通栏控制台（左导航、中提示、右触控分段开关+断开）；**预览必须严格 16:9 不拉伸**：缓冲固定 1600×900，`fitPreview16x9()` 把 `SurfaceView` 设为底部对齐的 16:9 区域（Y700 实测 view 3040×1710，顶部 194px 留给 HUD，底部控制台覆盖在视频下沿的暗角上）。负载数据：`Mirror.renderMs` + `Injector` 写 `files/perf.txt`（GPU/CPU），`Perf.java` 读取。预览稿 `ui/preview-v0.4.html` / `ui/preview-v0.4-*.png`。
+- UI v0.5「石墨墨绿」：`U.java` 青玉绿 `#4ADEA8` + 玄墨/石墨底；**预览必须严格 16:9、顶部对齐、视频区域零遮挡**：缓冲固定 1600×900，`fitPreview16x9()` 把 `SurfaceView` 设为顶部的 16:9 区域（Y700 实测 view 3040×1710 位于 y=0..1710，横纵缩放同为 1.9×）。多出的 194px（物理 y=1710..1904）全部是 `CastChrome.java` 的底部一体控制台（1600×1002 虚拟画布 y=900..1002）：整块不透明石墨底，状态行显示输出/帧率/渲染负载/GPU/CPU，操作行左导航、中手势提示、右触控分段开关+断开；只在底部控制台绘制并消费触摸，不得在视频区画 HUD/暗角/悬浮栏。负载数据：`Mirror.renderMs` + `Injector` 写 `files/perf.txt`（GPU/CPU），`Perf.java` 读取。预览稿 `ui/preview-v0.5.html` / `ui/preview-v0.5-cast.png`。
 - 原理图：`vd_principle_diagram.png` + `draw_vd_diagram.py`（改文字重跑即可）。
 
 ## 构建 / 部署 / 验证（Git Bash 先 `export MSYS_NO_PATHCONV=1`；PowerShell 可用）
