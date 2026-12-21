@@ -20,6 +20,7 @@ public class HomeView extends View {
         void onResolution(int idx);
         void onKeepAwake();
         void onRotateUi();
+        void onExitConfirmed();
     }
 
     // 首屏遥控焦点图：所有可操作控件共用同一套四向/确认处理，不按控件写特殊按键分支。
@@ -35,6 +36,10 @@ public class HomeView extends View {
     int remoteFocus = FOCUS_START;  // 冷启动默认焦点：开始扩展投送
     int lastResFocus = -1;          // 离开分辨率组后记住上次停留档；-1 表示使用当前生效档
     boolean okHeld = false;         // OK 按下反馈；仅在抬手时执行一次
+    boolean exitConfirmVisible = false; // 首页 Back 二次确认：默认焦点在“是，彻底关闭”
+    static final int EXIT_NO = 0, EXIT_YES = 1;
+    int exitConfirmFocus = EXIT_YES;
+    final RectF rExitNo = new RectF(), rExitYes = new RectF();
 
     Listener listener;
     int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
@@ -348,7 +353,8 @@ public class HomeView extends View {
         drawWrapped(canvas, "全程不执行 wm size / wm density；触摸失灵风险极低。只做受信任虚拟屏满屏投送，主屏参数零改动。",
                 U.text(10.5f, U.DIM2, U.SANS), rx0 + 18, noteY + 18, rw - 36, 16);
 
-        drawRemoteFocus(canvas);
+        if (exitConfirmVisible) drawExitConfirm(canvas);
+        else drawRemoteFocus(canvas);
         canvas.restore();
     }
 
@@ -442,6 +448,78 @@ public class HomeView extends View {
         U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, radius + e, ring);
     }
 
+    /** 首页 Back 二次确认：全屏压暗 + 居中模态卡；默认高亮“是，彻底关闭”，Back/否取消。 */
+    private void drawExitConfirm(Canvas c) {
+        c.drawRect(0, 0, 1080, 675, U.fill(0xC80A0F0E));
+        U.card(c, 270, 205, 540, 270, 24, 0xFF172620, 0xFF101B17);
+        U.rr(c, 270, 205, 540, 270, 24, U.stroke(0x667A6260, 1.5f));
+        TextPaint title = U.text(24f, U.TEXT, U.BOLD);
+        title.setTextAlign(Paint.Align.CENTER);
+        c.drawText("彻底关闭应用？", 540, 255, title);
+        title.setTextAlign(Paint.Align.LEFT);
+        c.drawLine(304, 277, 776, 277, U.stroke(0x22343F38, 1f));
+        TextPaint body1 = U.text(16f, 0xFFD6E4DD, U.MED);
+        body1.setTextAlign(Paint.Align.CENTER);
+        c.drawText("将关闭宿主 App，并结束虚拟屏中所有已打开的应用任务。", 540, 310, body1);
+        TextPaint body2 = U.text(14.5f, U.DIM, U.SANS);
+        body2.setTextAlign(Paint.Align.CENTER);
+        c.drawText("平板主屏上的其他应用不受影响。", 540, 337, body2);
+        body2.setTextAlign(Paint.Align.LEFT);
+
+        rExitNo.set(308, 385, 524, 441);
+        rExitYes.set(556, 385, 772, 441);
+        boolean yes = exitConfirmFocus == EXIT_YES;
+        // 未选中按钮保持可辨认，但降低强调；选中项白环 + 对应语义色光晕。
+        U.rr(c, rExitNo.left, rExitNo.top, rExitNo.width(), rExitNo.height(), 15, U.fill(yes ? 0xFF172822 : 0xFF204438));
+        U.rr(c, rExitNo.left, rExitNo.top, rExitNo.width(), rExitNo.height(), 15, U.stroke(yes ? 0xFF38594D : 0xFF66C7A4, yes ? 1.2f : 1.8f));
+        U.rr(c, rExitYes.left, rExitYes.top, rExitYes.width(), rExitYes.height(), 15, U.fill(yes ? 0xFF5A2826 : 0xFF3D2221));
+        U.rr(c, rExitYes.left, rExitYes.top, rExitYes.width(), rExitYes.height(), 15, U.stroke(yes ? 0xFFFF8B86 : 0xFF9A504D, yes ? 2f : 1.2f));
+        TextPaint btn = U.text(17.5f, yes ? 0xFF8FA69A : 0xFFEAF2EE, U.BOLD);
+        btn.setTextAlign(Paint.Align.CENTER);
+        c.drawText("否，继续留存", rExitNo.centerX(), rExitNo.centerY() + 6, btn);
+        c.drawText("是，彻底关闭", rExitYes.centerX(), rExitYes.centerY() + 6, U.text(17.5f, 0xFFFFF3F1, U.BOLD));
+        btn.setTextAlign(Paint.Align.CENTER);
+
+        RectF r = yes ? rExitYes : rExitNo;
+        float e = okHeld ? 3f : 5f;
+        int accent = yes ? 0xFFFF7A76 : 0xFF4ADEA8;
+        Paint glow = U.stroke((okHeld ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), okHeld ? 10f : 8f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 15 + e, glow);
+        if (okHeld) {
+            Paint overlay = U.fill(0x40FFFFFF);
+            U.rr(c, r.left, r.top, r.width(), r.height(), 15, overlay);
+        }
+        Paint ring = U.stroke(okHeld ? 0xFFFFFFFF : 0xFFEAFFF6, okHeld ? 3.5f : 3f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 15 + e, ring);
+        btn.setTextAlign(Paint.Align.LEFT);
+    }
+
+    void openExitConfirm() {
+        exitConfirmVisible = true;
+        exitConfirmFocus = EXIT_YES;
+        okHeld = false;
+        invalidate();
+        Log.i(REMOTE_TAG, "exit confirm OPEN default=yes");
+    }
+
+    void cancelExitConfirm(String why) {
+        if (!exitConfirmVisible) return;
+        exitConfirmVisible = false;
+        okHeld = false;
+        invalidate();
+        Log.i(REMOTE_TAG, "exit confirm CANCEL reason=" + why);
+    }
+
+    /** 首页 Back（包括 Activity.onBackPressed 兜底）：首次打开确认，再次关闭并继续留存。 */
+    public void handleHomeBack() {
+        if (exitConfirmVisible) cancelExitConfirm("back");
+        else openExitConfirm();
+    }
+
+    public boolean isExitConfirmVisible() {
+        return exitConfirmVisible;
+    }
+
     static boolean isOkKey(int code) {
         return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
                 || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
@@ -520,6 +598,58 @@ public class HomeView extends View {
     public boolean handleRemoteKey(KeyEvent ev) {
         int code = ev.getKeyCode();
         int action = ev.getAction();
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0) handleHomeBack();
+                return true;
+            }
+            return action == KeyEvent.ACTION_UP;
+        }
+        if (exitConfirmVisible) {
+            if (isOkKey(code)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (ev.getRepeatCount() == 0 && !okHeld) {
+                        okHeld = true;
+                        Log.i(REMOTE_TAG, "exit confirm OK down focus=" + (exitConfirmFocus == EXIT_YES ? "yes" : "no"));
+                        invalidate();
+                    }
+                    return true;
+                }
+                if (action == KeyEvent.ACTION_UP) {
+                    if (okHeld) {
+                        okHeld = false;
+                        boolean yes = exitConfirmFocus == EXIT_YES;
+                        exitConfirmVisible = false;
+                        invalidate();
+                        if (yes) {
+                            Log.i(REMOTE_TAG, "exit confirm YES");
+                            if (listener != null) listener.onExitConfirmed();
+                        } else {
+                            Log.i(REMOTE_TAG, "exit confirm CANCEL reason=no");
+                        }
+                    }
+                    return true;
+                }
+                return true;
+            }
+            int dir = directionOf(code);
+            if (dir < 0) return false;
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (!okHeld) {
+                    if (dir == DIR_LEFT && exitConfirmFocus != EXIT_NO) {
+                        exitConfirmFocus = EXIT_NO;
+                        invalidate();
+                        Log.i(REMOTE_TAG, "exit confirm focus=no");
+                    } else if (dir == DIR_RIGHT && exitConfirmFocus != EXIT_YES) {
+                        exitConfirmFocus = EXIT_YES;
+                        invalidate();
+                        Log.i(REMOTE_TAG, "exit confirm focus=yes");
+                    }
+                }
+                return true;
+            }
+            return action == KeyEvent.ACTION_UP;
+        }
         if (isOkKey(code)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (ev.getRepeatCount() == 0 && !okHeld) {
@@ -562,6 +692,7 @@ public class HomeView extends View {
     /** 回到首屏时清掉可能丢失抬手事件的按下态；默认焦点保留。 */
     public void onHomeShown() {
         okHeld = false;
+        exitConfirmVisible = false;
         invalidate();
     }
 
@@ -570,6 +701,24 @@ public class HomeView extends View {
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             float x = (ev.getX() - offX) / s;
             float y = (ev.getY() - offY) / s;
+            if (exitConfirmVisible) {
+                // 模态确认框消费全部触摸；只有两个按钮可操作，点框外不穿透到底层控件。
+                if (rExitNo.contains(x, y)) {
+                    exitConfirmFocus = EXIT_NO;
+                    okHeld = false;
+                    exitConfirmVisible = false;
+                    invalidate();
+                    Log.i(REMOTE_TAG, "exit confirm CANCEL reason=touch_no");
+                } else if (rExitYes.contains(x, y)) {
+                    exitConfirmFocus = EXIT_YES;
+                    okHeld = false;
+                    exitConfirmVisible = false;
+                    invalidate();
+                    Log.i(REMOTE_TAG, "exit confirm YES reason=touch_yes");
+                    if (listener != null) listener.onExitConfirmed();
+                }
+                return true;
+            }
             int hit = -1;
             if (rStart.contains(x, y)) hit = FOCUS_START;
             else if (rRes0.contains(x, y)) hit = FOCUS_RES0;

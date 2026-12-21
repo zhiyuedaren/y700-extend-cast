@@ -394,6 +394,8 @@ public class Injector {
             setPanelBacklight(true);
         } else if (cmd.equals("vd_clean") && p.length >= 2) {
             vdClean(Integer.parseInt(p[1]));
+        } else if (cmd.equals("exit_cleanup")) {
+            exitCleanup();
         } else if (cmd.equals("vd_tasks") && p.length >= 2) {
             queryVdTasks(Integer.parseInt(p[1]));
         } else if (cmd.equals("vd_close") && p.length >= 3) {
@@ -640,7 +642,11 @@ public class Injector {
      * 反射 IActivityTaskManager.getTasks / removeTask，只动 displayId == vd 的任务。
      */
     static void vdClean(final int vd) {
-        new Thread(() -> {
+        new Thread(() -> vdCleanNow(vd), "vd-clean").start();
+    }
+
+    /** 同步移除指定虚拟屏上的所有任务；由 vdClean/exitCleanup 在后台线程调用。 */
+    static void vdCleanNow(final int vd) {
             try {
                 Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
                 java.lang.reflect.Method gs = atmCls.getDeclaredMethod("getService");
@@ -714,7 +720,21 @@ public class Injector {
             } catch (Throwable t) {
                 log("vd_clean err " + t);
             }
-        }, "vd-clean").start();
+    }
+
+    /** 首页确认彻底退出：先结束当前虚拟屏上打开的全部应用任务，再释放虚拟屏；宿主进程由 App 结束。 */
+    static void exitCleanup() {
+        new Thread(() -> {
+            int id = activeVdId;
+            if (vd != null && id > 0) {
+                log("exit_cleanup start vd=" + id);
+                vdCleanNow(id);
+            } else {
+                log("exit_cleanup no active vd");
+            }
+            releaseVd();
+            log("exit_cleanup done");
+        }, "exit-cleanup").start();
     }
 
     // ---------------- v0.6 虚拟屏真实任务：查询 / 按应用关闭 / 强制停止 ----------------
@@ -1007,6 +1027,7 @@ public class Injector {
     }
 
     static android.hardware.display.VirtualDisplay vd;
+    static volatile int activeVdId = -1;
     static android.content.Context sysCtx;
 
     static android.content.Context ctx() throws Exception {
@@ -1034,6 +1055,7 @@ public class Injector {
         vd = dm.createVirtualDisplay("y700-vd", w, h, dpi, s, flags);
         if (vd == null) return -1;
         int id = vd.getDisplay().getDisplayId();
+        activeVdId = id;
         log("vd created id=" + id + " " + w + "x" + h + " dpi=" + dpi + " flags=" + flags);
         return id;
     }
@@ -1045,6 +1067,7 @@ public class Injector {
             } catch (Throwable ignored) {
             }
             vd = null;
+            activeVdId = -1;
             log("vd released");
         }
     }

@@ -418,7 +418,35 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onRotateUi() {
             toggleUiOrientation();
         }
+
+        @Override
+        public void onExitConfirmed() {
+            exitAppCompletely();
+        }
     };
+
+    /** 首页二次确认“是”：守护先结束虚拟屏全部任务并释放虚拟屏，宿主移除任务后结束自身进程。 */
+    void exitAppCompletely() {
+        log("exit confirmed: cleanup VD tasks + release VD + terminate host");
+        h.removeCallbacks(castTick);
+        h.removeCallbacks(homeTick);
+        h.removeCallbacks(castScreenIdle);
+        h.removeCallbacks(dbgBeat);
+        Bridge.connect(getApplicationContext());
+        Bridge.send("exit_cleanup");
+        Mirror m = mirror;
+        mirror = null;
+        if (m != null) m.stop();
+        try {
+            finishAndRemoveTask();
+        } catch (Throwable t) {
+            finish();
+        }
+        h.postDelayed(() -> {
+            Log.i(TAG, "exit confirmed: kill host pid=" + android.os.Process.myPid());
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }, 450);
+    }
 
     // ---------------- 平板宿主 UI 手动翻转（仅两个横屏方向互换，不改电视/VD） ----------------
     void applyUiOrientation() {
@@ -1253,6 +1281,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public void onBackPressed() {
+        if (!casting && home != null && home.getVisibility() == View.VISIBLE) {
+            home.handleHomeBack();
+            return;
+        }
         if (panel.getVisibility() == View.VISIBLE) {
             panel.setVisibility(View.GONE);
             updatePreviewPaused();
