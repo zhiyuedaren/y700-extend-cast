@@ -375,8 +375,8 @@ public class AppPanel extends View {
         // 品牌
         U.rr(c, 22, 30, 42, 42, 13, U.fill(0xFF42D8A1));
         drawCast(c, 43, 51, 24, COL_INK);
-        c.drawText("应用与任务", 76, 50, fp(18, 0xFFF4F8F5, U.BOLD));
-        c.drawText("Y700 扩展投送", 76, 68, fp(11, COL_DIM, U.SANS));
+        // 左上角只保留品牌名，不再显示“Y700 扩展投送”副文案；标题与左侧图标垂直居中
+        c.drawText("应用与任务", 76, 56, fp(18, 0xFFF4F8F5, U.BOLD));
         U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.fill(0x0FFFFFFF));
         U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.stroke(0x1AFFFFFF, 1));
         U.iconClose(c, rClose.centerX(), rClose.centerY(), 17, 0xFFB9CBC2);
@@ -416,10 +416,15 @@ public class AppPanel extends View {
         U.rr(c, 22, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
         U.rr(c, 132, y, 102, 82, 17, U.fill(0x12FFFFFF));
         U.rr(c, 132, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
-        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 35, y + 37, U.text(31, 0xFFF2F7F4, U.BOLD));
-        c.drawText("运行任务", 35, y + 61, U.text(14.5f, COL_DIM, U.SANS));
-        c.drawText(String.valueOf(pinnedKeys.size()), 144, y + 37, U.text(31, 0xFFF2F7F4, U.BOLD));
-        c.drawText("首页快捷方式", 143, y + 61, U.text(14.5f, COL_DIM, U.SANS));
+        // 两个数量卡内的数字和标签都以各自卡片中心线居中对齐
+        TextPaint num1 = U.text(31, 0xFFF2F7F4, U.BOLD), num2 = U.text(31, 0xFFF2F7F4, U.BOLD);
+        TextPaint lab1 = U.text(14.5f, COL_DIM, U.SANS), lab2 = U.text(14.5f, COL_DIM, U.SANS);
+        num1.setTextAlign(Paint.Align.CENTER); num2.setTextAlign(Paint.Align.CENTER);
+        lab1.setTextAlign(Paint.Align.CENTER); lab2.setTextAlign(Paint.Align.CENTER);
+        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 73, y + 37, num1);
+        c.drawText("运行任务", 73, y + 61, lab1);
+        c.drawText(String.valueOf(pinnedKeys.size()), 183, y + 37, num2);
+        c.drawText("首页快捷方式", 183, y + 61, lab2);
     }
 
     int[] vdResolution() {
