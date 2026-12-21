@@ -36,7 +36,10 @@
 - **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×900（严格 16:9）**，`SurfaceView` 也按 16:9 布局并**顶部对齐**（Y700 上实测 view `3040×1710` 位于 y=0..1710，缓冲到屏幕横纵缩放同为 1.9×，不拉伸），交给合成器等比放大（省 GPU）；打开应用面板时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。每帧**先提交预览、再渲染电视**，`glmirror` 线程为显示优先级，避免电视端 `eglSwapBuffers` 等 VSYNC 拖住预览；每秒日志输出逐帧统计（`fps= n= ivAvg= p50= p95= max= >20ms= >34ms= qAvg= qMax= tvAvg= tvMax= tvSwapAvg= tvSwapMax= pvAvg= pvMax= pvSwapAvg= pvSwapMax=`），4K 电视实测稳态 60fps、无 >20ms 长帧。
 - **v0.5「石墨墨绿」UI（2026-12-21 已落地）**：全局配色从荧光黄绿 `#C9F43F` + 冷蓝黑改为青玉绿 `#4ADEA8` + 玄墨 `#0A0F0E` / 石墨绿 `#141D1A`；绿色只用于主操作、在线、选中和正常负载，普通控件中性灰白，信息/提醒/危险分别用 `#7DB7E8` / `#F2B866` / `#FF7A76`。`U.java` 定义色板，`HomeView` / `AppPanel` / `DeskActivity` / `CursorView` 同步换色。
   - **画面严格 16:9、顶部对齐、视频区域零遮挡**：`MainActivity.fitPreview16x9()` 把 `SurfaceView` 设为屏幕顶部的 16:9 区域（Y700 实测 `3040×1710`，缓冲固定 `1600×900`，横纵同为 1.9×）。主屏 3040×1904（16:10）比 16:9 多的 **194px 全部留给底部一体控制台**；不再有顶部 HUD，也没有任何渐变/按钮/文字压在视频上。电视端不经过 `CastChrome`，仍是纯 16:9 满屏。不要再用 `match_parent(-1,-1)` 铺满 `SurfaceView` 或改动 1600×900 缓冲，否则会重犯纵向拉伸。
-  - `CastChrome.java` 重写为 1600×1002 虚拟画布上的**底部一体控制台**（虚拟 y=900..1002，物理 y=1710..1904，高 194px）：整块不透明石墨底 + 顶部 1px 青玉描边，分两行。状态行：品牌状态、输出分辨率/刷新率、实时帧率（≥59.5 显示青玉绿 + “稳定”）、**渲染负载**（`Mirror.renderMs`，单帧电视+预览耗时/16.7ms）、**GPU/CPU 负载**、主屏未改动胶囊；负载颜色 <70% 青玉绿、70–90% 琥珀、>90% 珊瑚红。操作行：左侧 返回/主页/多任务/应用，中间当前输入模式与手势提示，右侧 直接触控/触控板 分段开关 + 断开。
+  - `CastChrome.java` 重写为 1600×1002 虚拟画布上的**底部一体控制台 · 单行大按钮版**（虚拟 y=900..1002，物理 y=1710..1904，高 194px）：整块不透明石墨底 + 顶部 1px 青玉描边，**只有一行，全部垂直居中于 y=951**，不再上下分两行；不放“扩展投送中”标题、“直接触控 · 已连接…”提示、“主屏…未改动”胶囊。
+    - 左侧四个大号圆角按钮（y=912..990，90×78，圆角20，图标26 + 文字14.5）：返回 / 主页 / 多任务 / 应用，x=28..418。
+    - 中间全部状态横向排开（x≈436..1244）：输出 `3840×2160` + `60Hz` 与帧率数值用 **30px 大字**（旧版 20px），帧率≥59.5 青玉绿并带小号“稳定”；**渲染负载**（数值 24px，`Mirror.renderMs` 单帧电视+预览耗时/16.7ms）、**GPU/CPU**（24px + 4px 进度条）；负载颜色 <70% 青玉绿、70–90% 琥珀、>90% 珊瑚红。
+    - 右侧三个独立大号按钮（同为 y=912..990、高78、圆角20、图标26 + 文字14.5）：直接触控（108 宽，当前模式青玉渐变高亮）、触控板（92 宽，当前模式时高亮）、珊瑚红 断开（92 宽），x=1260..1572；点当前已激活的模式不动作，点另一个才切换。`CastChrome.setState` 不接收主屏文案参数。
   - `CastChrome` 只在底部控制台区域绘制并消费触摸；视频区域触摸直接落到预览 `SurfaceView`。设计稿/预览见 `ui/preview-v0.5.html`、`ui/preview-v0.5-cast.png`（`preview-v0.4.*` 为上一版顶部 HUD + 悬浮底栏，已废弃）。
 - **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（投送开始后自动启动 `DeskActivity` 作为 VD 桌面）。
 - **输入回传**：App 把预览坐标按比例映射为 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（`Bridge`；App 创建，root `ksu` 域可读），守护进程读取后反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入。
@@ -112,7 +115,7 @@ y700-extend-cast/
 │     ├─ Injector.java         ← root 守护进程：FIFO、注入、input 画像、旧 IME 备份清理、整机负载采样 perf.txt、y700vd Binder 服务、am、vd_clean、诊断命令
 │     ├─ Perf.java             ← 读取守护写入的 files/perf.txt（GPU/CPU 负载）
 │     ├─ Bridge.java           ← App 侧 FIFO 客户端（单例、自动重连、发送队列）
-│     ├─ CastChrome.java       ← v0.5 底部一体控制台（状态行：输出/帧率/渲染/GPU/CPU；操作行：导航/手势提示/输入分段开关/断开），只在视频下方绘制与接收触摸
+│     ├─ CastChrome.java       ← v0.5 底部一体控制台 · 单行大按钮版（左：返回/主页/多任务/应用四个大按钮；中：输出/帧率/渲染/GPU/CPU 全部状态横向排开；右：直接触控/触控板/断开三个大按钮；无标题/提示/主屏文案），只在视频下方绘制与接收触摸
 │     ├─ KbdView.java          ← 旧自绘键盘（ASCII，发 txt/key），已不挂载，仅留作回退参考
 │     ├─ AppPanel.java         ← 应用抽屉 + 最近任务（tabs、上下滑动惯性滚动、长按固定/取消固定、近期 ✕ 移除）
 │     ├─ Recents.java          ← 最近启动应用，最多 8 个（`SharedPreferences("y700")` key `recents`）

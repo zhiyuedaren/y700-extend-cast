@@ -200,6 +200,21 @@ final class U {
         c.drawPath(path, fill(color));
     }
 
+    /** 触控板：圆角面板 + 小指针箭头。 */
+    static void iconTouchpad(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.8f * k);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        rr(c, cx - 10 * k, cy - 7 * k, 20 * k, 14 * k, 3.6f * k, p);
+        Path arrow = new Path();
+        arrow.moveTo(cx - 1.6f * k, cy - 2.4f * k);
+        arrow.lineTo(cx + 4.4f * k, cy + 0.4f * k);
+        arrow.lineTo(cx + 1.8f * k, cy + 1.4f * k);
+        arrow.lineTo(cx + 0.7f * k, cy + 4.0f * k);
+        arrow.close();
+        c.drawPath(arrow, fill(color));
+    }
+
     static void iconMonitor(Canvas c, float cx, float cy, float s, int color) {
         float k = s / 24f;
         Paint p = stroke(color, 2f * k);

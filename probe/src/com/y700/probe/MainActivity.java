@@ -528,11 +528,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         String outUnit = Math.round(hz) + "Hz";
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
-        Display d0 = getWindowManager().getDefaultDisplay();
-        DisplayMetrics m0 = new DisplayMetrics();
-        d0.getRealMetrics(m0);
-        String chip = "主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
-        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu, chip);
+        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu);
     }
 
     // ---------------- Mirror.Listener ----------------
