@@ -833,6 +833,8 @@ public class AppPanel extends View {
         if (rClose.contains(x, y)) return HIT_CLOSE;
         if (rNavLib.contains(x, y)) return HIT_NAV_LIB;
         if (rNavRun.contains(x, y)) return HIT_NAV_RUN;
+        // 「全部」单独占第一行 y=281..325，对应 category=-1；六个具体分类 rCats[i] 直接对应 category=i
+        if (x >= 22 && x <= 234 && y >= 281 && y <= 325) { downIdx = -1; return HIT_CAT; }
         for (int i = 0; i < rCats.length; i++) if (rCats[i].contains(x, y)) { downIdx = i; return HIT_CAT; }
         if (tab == 0) {
             for (int i = 0; i < cardHits.size(); i++) {
@@ -946,7 +948,7 @@ public class AppPanel extends View {
         if (kind == HIT_NAV_RUN) { if (tab != 1) open(1); return; }
         if (kind == HIT_CAT) {
             if (tab == 1) { tab = 0; h.removeCallbacks(taskPoll); }
-            category = idx == 0 ? -1 : idx - 1;
+            category = idx < 0 ? -1 : idx;
             scrollLib = 0;
             invalidate();
             return;
