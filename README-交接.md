@@ -1,104 +1,137 @@
 # Y700 四代 16:9「扩展投送」交接说明
 
-> 打包时间：2026-12-17 09:45（GMT+8）
+> 文档更新：2026-12-21（对应代码状态：2026-12-19 19:45 之后源码未改动）
 > 设备：联想拯救者 Y700 四代（TB322FC，12+256，Android 15 / ZUXOS 1.1.11.044，KernelSU 3.2.4，已 root）
-> 状态：**可运行原型（M1 大部分完成）**；还有 1 个已知 bug 待收尾，自动模式待验证。
+> 仓库：https://github.com/zhiyuedaren/y700-extend-cast （Private，`main`；`origin = git@github.com:zhiyuedaren/y700-extend-cast.git`）
+> 状态：**可运行原型**；主流程已实现并大部分在真机验证过；未验证项与待办见第 6 节。
 
 ---
 
 ## 0. 给接手的 AI：先读这一段
 
-1. 用户的目标、已确认的需求与设计取舍都在本文第 1～2 节，**不要重新问一遍已经定下来的事**。
-2. 当前代码能编译、能跑：虚拟屏 + 电视/平板双路同帧输出 + 预览触控/双指注入 + 虚拟桌面/应用面板/内置键盘/最近任务/兼容镜像按钮均已实现。
-3. **唯一阻塞性 bug**：内置键盘向虚拟屏输入文字时，只有第一个字符能到；直接给守护进程发 `txt <base64>` 也只进 1 个字符，而系统 `input -d <vd> text` 正常。最后一次改动（`Injector` 的 `injMode(ev, 1)` 同步注入）已构建并部署，但**未验证成功**，详见第 6 节。
-4. 构建工具链统一放在 `D:\dev\tools`（JDK17 + Android SDK + adb，各项目共用，已配用户环境变量与 PATH，详见第 4 节）；`.tools/debug.keystore` 已附带，保留同一签名，可直接 `adb install -r` 覆盖。
-5. 与用户的协作约定：**每 ≤10 分钟汇报一次进度**；**保持平板常亮**（息屏可能导致 HDMI 输出退出）；用户常不在电脑前，电视画面此前靠 IP 摄像头看（现在可能没电），也可用 `adb root screencap`（见第 5 节）。
+1. 用户的目标、已确认的需求与设计取舍在本文第 1～2 节，**不要重新问一遍已经定下来的事**。
+2. 当前代码能编译、能跑：2026-12-21 用 `D:\dev\tools` 工具链重新构建通过（`BUILD_OK`，build-tools 35.0.0）。
+3. 历史阻塞 bug「内置键盘文字只进第一个字符」**已解决**：投送期间守护进程把系统输入法临时切到 AOSP LatinIME（原输入法备份到设备 `/data/local/tmp/y700_ime_backup`，断开投送 / 守护进程重启时恢复），实测 `txt` / `key` 注入正常。详见 2 节与 7 节坑位 12、13。
+4. 构建工具链统一在 `D:\dev\tools`（JDK17 + Android SDK + adb，各项目共用，已配用户环境变量与 PATH，见第 4 节）；签名密钥 `.tools/debug.keystore` 随仓库附带，保持签名一致，可直接 `install -r` 覆盖安装。
+5. 与用户的协作约定：**每 ≤10 分钟汇报一次进度**；**保持平板常亮**（息屏会触发退出投送）；用户常不在电脑前，验证画面用 `adb exec-out screencap` 或 `python tools/eyes.py`（见第 5 节）。
+6. **文档时点提醒**：`docs/设计文档-v0.3.md` 是 12-16 的设计稿，部分已被实现取代（「兼容镜像 / 改分辨率」整个方案已移除；虚拟屏改为由 root 守护进程创建的受信任虚拟屏；首页只保留「开始扩展投送」）。**以本文件与源码为准**；`ui/mockup-v0.3.html` 也只是早期原型。
 
 ---
 
 ## 1. 最终需求（用户已逐条确认）
 
 - 设备：Y700 四代，接**有线** 16:9 外接显示器/电视（USB-C DP Alt Mode；用户电视为小米 TV，HDMI2，4K 16:9）。
-- 最初想法是"投屏时把平板分辨率改成 16:9（默认 3040×1710 / 395dpi），可恢复、重启恢复原生、触摸不失灵"。
-- 用户随后接受更优方案：**「扩展投送」**——平板本机画面**完全不变形、不改 wm size/density**；投送时平板只做**外接画面的预览 + 触控/键盘输入**，不保留"本机一边用、外接一边看"的双用模式。退出投送回到平板自己的桌面。
-- 原"改分辨率"方案降级为兜底：**「兼容镜像」**（`wm size 3040x1710` + `wm density 395`，15 秒确认倒计时自动回滚，重启/兜底还原）。
+- 最初想法是"投屏时把平板分辨率改成 16:9"，随后定稿为更优方案：**「扩展投送」**——平板本机画面**完全不变形、不改 `wm size` / `wm density`**；投送时平板只做**外接画面的预览 + 触控/键盘输入**，不保留"本机一边用、外接一边看"的双用模式。退出投送回到平板自己的桌面。
+- 早期的兜底方案「兼容镜像」（`wm size 3040x1710` + `density 395`、15s 回滚、快捷磁贴）**已于 12-19 整体移除**（`MirrorOverlay`、`MirrorTileService`、首页按钮、`Injector` 的 `mirror*` 命令全部删除）。现在**任何情况下都不改主屏参数**；`service.sh` 开机仍执行 `wm size reset` / `wm density reset` 仅作历史残留清理。
 - 要求先出 UI 和设计文档、再写代码（均已产出，见 `docs/`、`ui/`）。
 - 其它偏好：平时少用 ZUI 电脑模式；App 尽量简单；可给最高权限。
 
-## 2. 技术架构（已实测通过）
+## 2. 技术架构（当前实现，已实测）
 
-- 普通数据 App `com.y700.probe`（"Y700 扩展投送"，debug 签名，`QUERY_ALL_PACKAGES`），开机由 KernelSU 模块 `y700ext` 的 `service.sh` 拉起 root 守护进程 `com.y700.probe.Injector`（`app_process`）。
-- **虚拟屏**：App 内 `DisplayManager.createVirtualDisplay("y700-vd", W, H, dpi, ...)`，`PUBLIC | OWN_CONTENT_ONLY`，**不受信任**（因此没有 ZUI 任务栏/状态栏遮挡）。可选 2560×1440@320dpi（默认，1280×720dp）或 1920×1080@240dpi（均 16:9）。
-- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `Presentation` 的 `SurfaceView`（全屏 16:9），（b）平板的预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。
-- **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（`--windowMode/--windowingMode 1` 必需，否则 ZUI 会塞成小窗）。
-- **输入回传**：App 把预览上的坐标按比例映射到 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（App 创建；root `ksu` 域可读），守护进程读取后经反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入；不走 socket/su（KernelSU 下 su 命名空间隔离、SELinux 拒 socket）。
+- 普通数据 App `com.y700.probe`（"Y700 扩展投送"，debug 签名，`QUERY_ALL_PACKAGES`），开机由 KernelSU 模块 `y700ext` 的 `service.sh` 拉起 root 守护进程 `com.y700.probe.Injector`（`app_process`），并维护常驻循环 + HDMI(DP-1) 插入自动拉起 App（`--ez auto true`）。
+- **受信任虚拟屏（由 root 创建）**：虚拟屏改由**守护进程**创建，flags = `PUBLIC | OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_TRUSTED(0x400)`。原因：普通 App 只能建不受信任的 VD，实测会把第三方 App 内部 `startActivity`（如 B 站播放页）丢回主屏；受信任 VD 才正常。缺 `OWN_CONTENT_ONLY` 时受信任 VD 会默认镜像主屏，投送瞬间主屏画面（含预览）递归叠进 VD 产生鬼影，所以两者都必需。
+  - 守护进程用 `ServiceManager.addService("y700vd", binder)` 注册自定义 Binder：`code 1` = 创建 VD（入参 App 的 `Surface`、w、h、dpi，返回 displayId），`code 2` = 释放 VD。
+  - App 侧 `VdBridge` 负责等待/调用该 Binder；守护进程通过广播 `com.y700.probe.HANDOVER`（`VdReceiver`）把 Binder 交到 App 进程（App 直接 `getService` 被 hidden API 拦，`ContentProvider.call` 通道也被系统拒——`VdProvider.java` 是早期尝试，**未在 Manifest 注册、已弃用**）。App 投送前发 `need_binder` 触发交接。
+- **分辨率**：可选 2560×1440@320 dpi（默认）、1920×1080@240、3840×2160@480（`resolutionIdx` 0/1/2，存 `SharedPreferences("y700")` 的 `res`）。
+- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×912** 交给合成器放大（省 GPU）；打开应用面板/键盘时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。
+- **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（投送开始后自动启动 `DeskActivity` 作为 VD 桌面）。
+- **输入回传**：App 把预览坐标按比例映射为 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（`Bridge`；App 创建，root `ksu` 域可读），守护进程读取后反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入。
+  - 直接触控：多指 `mt`；MOVE 事件每 vsync 合并一次再发（`coalesceMove`，可用 DEBUG 广播关）。
+  - 触控板模式：`mm` 悬停 / `mc` 点击 / `ms` 滚动，`CursorView` 画指针。
+  - 触控时延画像 `tprof`：`0` 同步+原始时间；`1` 异步+原始时间；`2` 异步+事件时间取注入时刻（**默认**）；`3` DOWN/UP 同步、MOVE 异步+注入时刻。默认异步的原因：同步注入在目标窗口无输入焦点时会阻塞 5 秒，把 DOWN→UP 间隔拉长，WebView 会判成长按并发 `ACTION_CANCEL`。
+  - 键盘：`key <keycode> [meta]` 与 `txt <base64>` 走 `injSmart()`——默认同步注入（保证顺序与送达），单次耗时 >400ms 说明 VD 窗口还没焦点，接下来 2 秒自动降级为异步，避免每键卡 5 秒。
+  - **输入法切换**：ZUI 默认的微信输入法（手写 HLD 服务）会吞掉 VD 上注入键事件的 `ACTION_DOWN`，导致 EditText 收不到字符。投送就绪时 App 发 `ime_on`，守护进程把 `default_input_method` 切到 `com.android.inputmethod.latin/.LatinIME`，原值备份到 `/data/local/tmp/y700_ime_backup`；`stopCasting` 发 `ime_off`、FIFO 关闭时也会 `imeOff()`、守护进程启动时 `imeRecoverLeftover()` 兜底恢复。实测切到 LatinIME 后 `txt` / `key` 全部正常。
+- **虚拟屏守卫 `VdGuard`**：VD 销毁后系统会把其上的 Task 挪回 display 0（表现为 DeskActivity/PadTestActivity 盖住平板）。运行在 VD 上的 Activity 注册显示监听，一旦发现自己在 display 0 就 `finishAndRemoveTask()`。断开投送时 `MainActivity.stopCasting` 先发 `vd_clean <vd>` 让守护进程移除该 display 上全部 task，350ms 后 `Mirror.stop()` 释放 VD，再 `ime_off`。
+- **退出条件**：控制条「断开」、Back 键、外接显示器拔出（`onDisplayRemoved`）、息屏（`ACTION_SCREEN_OFF`）都会 `stopCasting`，回到平板桌面。
+- **仅预览模式**：没接外接屏也允许点「开始扩展投送」——只创建 VD + 平板预览 + 触控注入（便于无线缆测试），不建 `TvPresentation`。
+- **防垃圾帧心跳**：外接屏接入且停在首页且未投送时，内屏 DPU 会周期性打出一帧垃圾帧（右侧 1/3 闪矩阵）。`MainActivity.beat` 每 16ms 让 `HomeView` 提交 3×3 像素无效区顶住显示管线；`HomeView.update` 内容不变不重绘、渐变缓存。
 - **KernelSU 关键事实**：本机 KernelSU 3.2.4 是 metamodule 架构且未装 metamodule → 模块的 `system/` 不挂载（无法 priv-app），但 `service.sh` 等脚本会执行。因此**不要**再做特权 App / `/system` 方案，也不要为此装 metamodule。
-- **权限**：`ADD_TRUSTED_DISPLAY`、`INJECT_EVENTS`、`INTERNAL_SYSTEM_WINDOW` 均为 signature 级，普通 App 拿不到，全部交给 root 守护进程。ZUI 的"读取应用列表"用 `appops set com.y700.probe GET_INSTALLED_APP allow` 放行（`service.sh` 每次开机/守护循环里都会补设）。
+- **权限**：`ADD_TRUSTED_DISPLAY`、`INJECT_EVENTS`、`INTERNAL_SYSTEM_WINDOW` 均为 signature 级，普通 App 拿不到，全部交给 root 守护进程。ZUI 的"读取应用列表"用 `appops set com.y700.probe GET_INSTALLED_APP allow` 放行（`service.sh` 每轮循环补设）。
 
 ### 2.1 FIFO 协议（App → 守护进程，文本行）
 
 | 行 | 含义 |
 |---|---|
-| `id <vdId>` | 当前虚拟屏 display id |
-| `d/m/u x y` | 单指按下/移动/抬起（坐标已换算为 VD 像素）|
-| `mt <pid> <action> <t> <t2> <count> <x1> <y1> <p1> ...` | 多指批量事件（`Injector.handleTouch`）|
-| `mm x y` / `mc x y` / `ms x y delta [dir]` | 鼠标悬停/点击/滚动 |
-| `key <keycode> [meta]` | 单键（返回/Home/音量等）|
-| `txt <base64>` | 文本（按 `KeyCharacterMap.VIRTUAL_KEYBOARD` 转键事件）|
-| `am <am start 参数>` | 在 VD 上启动 Activity（自动加 `--display <vd> --windowingMode 1`）|
+| `id <vdId>` | 设置当前虚拟屏 display id（`<=0` 清除） |
+| `mt <maskedAction> <actionIdx> <downTime> <eventTime> <n> <x1> <y1> <pid1> ...` | 多指触控（坐标已换算为 VD 像素） |
+| `mm x y` / `mc x y` / `ms x y delta [hdelta]` | 鼠标悬停 / 点击 / 滚动（触控板模式） |
+| `key <keycode> [meta]` | 单键（返回 4 / Home / 退格 67 / 回车 66 等） |
+| `txt <base64>` | 文本（按 `KeyCharacterMap.VIRTUAL_KEYBOARD` 转键事件，仅 ASCII/数字/符号） |
+| `am <am start 参数>` | 在 VD 上启动 Activity（自动加 `--display <vd> --windowingMode 1`；无 vd id 时忽略） |
 | `am0 <am start 参数>` | 在 display 0 上启动 |
-| `mirror 3040x1710 395 15` / `mirror_ok` / `mirror_reset` | 兼容镜像：执行 wm size/density + 15s 自动回滚；确认保留；还原 |
-| `q` | 退出 |
+| `tprof <n>` / `tstat` | 触控注入画像切换 / 打印统计 |
+| `need_binder` | 让守护进程重新 `sendBroadcast` 交接 `y700vd` Binder |
+| `ime_on` / `ime_off` | 切换 / 恢复系统输入法（LatinIME ↔ 备份的原输入法） |
+| `vd_clean <vdId>` | 异步移除该 display 上全部 root task（反射 `ActivityTaskManager`） |
+| `tlist` / `tmove <taskId> <displayId>` | 诊断：列出全部 root task / 把 task 搬到指定 display |
+| `vdtest W H dpi` / `vdtest_off` / `svc_test` | 诊断：root 进程自建受信任 VD 测试 / 释放 / 重新注册 Binder 服务 |
+| `q` | 忽略（守护进程常驻，不退出） |
 
-日志：`Y700Injector`（logcat）、`/data/local/tmp/y700inj.log`；App 侧 tag `Y700Probe`、`Y700Pad`、`Y700Desk`、`Y700Bridge` 等。
+日志：`Y700Injector`（logcat）、`/data/local/tmp/y700inj.log`；App 侧 tag `Y700Probe`、`Y700Pad`、`Y700Desk`、`Y700Bridge`、`Y700Panel` 等。
 
-## 3. 压缩包内容与文件职责
+**调试广播**（`MainActivity.dbgReceiver`，adb 可远程切换）：
+```
+adb shell "am broadcast -a com.y700.probe.DEBUG --ei mode 0"      # 0 基线 / 1 0.9s 心跳 / 2 60fps 心跳 / 3 显示系统栏 / 4 窗口不透明
+adb shell "am broadcast -a com.y700.probe.DEBUG --ei tprof 2"    # 触控注入画像 0~3
+adb shell "am broadcast -a com.y700.probe.DEBUG --ei coalesce 0" # 1 开/0 关 MOVE 合并
+```
+
+## 3. 仓库文件职责
+
+> 项目根（下称「项目根」）：`D:\WORK\Y700\module\y700-extend-cast\`，与 GitHub 仓库一一对应。
 
 ```
-Y700/
-├─ README-交接.md              ← 本文件
+y700-extend-cast/
+├─ README-交接.md              ← 本文件（当前状态以此为准）
+├─ AGENTS.md                   ← 给编码 Agent 的速查手册
 ├─ docs/
-│  ├─ 设计文档-v0.3.md          ← 主方案（扩展投送）设计，最新
-│  ├─ 设计文档-v0.2.md          ← 旧方案（改分辨率）存档
-│  ├─ S0-验证结果.md            ← 链路可行性实测记录（12-16）
-│  └─ screenshots/             ← 调试过程截图（d0 平板 / tv 电视，非最终 UI）
+│  ├─ 设计文档-v0.3.md          ← 12-16 主方案设计稿（部分已被实现取代，见文首注）
+│  ├─ 设计文档-v0.2.md          ← 更早的「改分辨率」方案存档
+│  ├─ S0-验证结果.md            ← 12-16 链路可行性实测记录
+│  └─ screenshots/             ← 早期调试截图（非最终 UI）
 ├─ ui/
-│  ├─ mockup-v0.3.html         ← 三屏 UI 原型（主界面 / 投送中 / 兼容镜像）
-│  └─ mockup.html              ← 旧原型
+│  ├─ mockup-v0.3.html         ← 早期三屏 UI 原型
+│  └─ mockup.html              ← 更早原型
 ├─ probe/                      ← 唯一源码工程（无 Gradle，手写构建）
-│  ├─ AndroidManifest.xml
-│  ├─ build.bat                ← aapt2 + javac + d8 + zipalign + apksigner，输出 probe/out/probe.apk
-│  └─ src/com/y700/probe/
-│     ├─ MainActivity.java     ← 主页 + 投送界面（预览/控制条/键盘/面板/光标/兼容镜像弹层），~893 行
-│     ├─ HomeView.java         ← 自绘主界面（开始投送、分辨率选择、兼容镜像）
-│     ├─ Mirror.java           ← EGL/GLES 把 VD 同帧渲染到 TV + 预览
-│     ├─ Injector.java         ← root 守护进程：FIFO、注入、am、兼容镜像 wm size
-│     ├─ Bridge.java           ← App 侧 FIFO 写入/连接
-│     ├─ CastChrome.java       ← 投送中控制条（返回/主页/多任务/键盘/应用/直接触控/断开）
-│     ├─ KbdView.java          ← 内置屏幕键盘（发送 key/txt）
-│     ├─ AppPanel.java         ← 应用面板（分页、启动到 VD）
-│     ├─ Recents.java          ← 最近任务数据/面板
-│     ├─ DeskActivity.java     ← VD 上的虚拟桌面（可启动应用磁贴）
-│     ├─ MirrorOverlay.java    ← 兼容镜像确认弹层（保留 / 还原倒计时）
-│     ├─ MirrorTileService.java← 快捷设置磁贴：还原主屏
-│     ├─ CursorView.java       ← 预览上的触摸光标
-│     ├─ PadTestActivity.java  ← 在 VD 上验证触控/按键/文字的测试页
-│     └─ U.java                ← 自绘 UI 工具（颜色/图标/圆角等）
+│  ├─ AndroidManifest.xml      ← 主 Activity + DeskActivity + PadTestActivity + VdReceiver
+│  ├─ build.bat                ← aapt2 + javac + d8 + zipalign + apksigner → probe/out/probe.apk
+│  └─ src/com/y700/probe/      ← 18 个 Java（~5200 行）
+│     ├─ MainActivity.java     ← 主页 + 投送界面容器：预览 SurfaceView、TvPresentation、触摸/触控板、心跳、DEBUG 广播、auto 自动投送
+│     ├─ HomeView.java         ← 自绘主界面（1080×675 设计坐标）：主屏卡片、外接卡片、分辨率 3 选、输入方式、屏幕常亮、开始按钮
+│     ├─ Mirror.java           ← EGL/GLES 渲染：同帧输出电视 + 预览；经 VdBridge 请求创建受信任 VD
+│     ├─ VdBridge.java         ← App 侧 `y700vd` Binder 客户端（await / createVd / release）
+│     ├─ VdProvider.java       ← 早期 ContentProvider 交接通道，已弃用（Manifest 未注册）
+│     ├─ VdReceiver.java       ← 接收 `com.y700.probe.HANDOVER` 广播里的 Binder
+│     ├─ VdGuard.java          ← VD 上 Activity 落到 display 0 时自动结束
+│     ├─ Injector.java         ← root 守护进程：FIFO、注入、input 画像、IME 切换、y700vd Binder 服务、am、vd_clean、诊断命令
+│     ├─ Bridge.java           ← App 侧 FIFO 客户端（单例、自动重连、发送队列）
+│     ├─ CastChrome.java       ← 顶部状态条 + 底部 7 按钮控制条（返回/主页/多任务/键盘/应用/直接触控↔触控板/断开）
+│     ├─ KbdView.java          ← 内置屏幕键盘（字母/符号/Shift/退格/回车/空格，发 txt/key）
+│     ├─ AppPanel.java         ← 应用抽屉 + 最近任务（tabs、上下滑动惯性滚动、长按固定/取消固定、近期 ✕ 移除）
+│     ├─ Recents.java          ← 最近启动应用，最多 8 个（`SharedPreferences("y700")` key `recents`）
+│     ├─ DeskActivity.java     ← VD 上的 16:9 桌面（时钟 + 固定应用磁贴，横向滑动/惯性，长按移出，VdGuard）
+│     ├─ DeskPins.java         ← 首页固定应用列表（`SharedPreferences("y700")` key `desk_pins`）
+│     ├─ CursorView.java       ← 触控板模式的指针浮层
+│     ├─ PadTestActivity.java  ← VD 上验证触控/按键/文字的测试页
+│     └─ U.java                ← 自绘 UI 工具（颜色/图标/圆角/文字）
 ├─ module/y700ext/             ← 推送到设备 /data/adb/modules/y700ext/
 │  ├─ module.prop
-│  ├─ service.sh               ← 开机：常亮、清理残留 wm size/density、放行权限、启动守护；HDMI 插入自动拉起 App(auto)
-│  └─ app/Y700Probe.apk        ← 预编译 APK（与当前源码一致，sha256 1d63ae99…）
+│  ├─ service.sh               ← 开机：等待启动完成、常亮、清理残留 wm size/density、放行 appops、起守护；守护循环保活 + DP-1 插入时拉起 App(auto)
+│  └─ app/Y700Probe.apk        ← 预编译 APK（12-19 构建，sha256 1d63ae99…，与当前源码一致）
 ├─ tools/
-│  ├─ deploy.sh                ← 安装 APK + 推送模块 + 重启守护（依赖 D:\dev\tools 的 adb 与设备在线）
-│  ├─ deploy_daemon.sh         ← 设备端守护重启脚本（deploy.sh 会推到 /data/local/tmp）
-│  └─ eyes.py                  ← 用平板 root screencap 截内屏/电视/虚拟屏（需 Python + Pillow）
-├─ .tools/
-│  ├─ debug.keystore           ← 打包签名密钥（保留它以保持签名一致，可覆盖安装）
-│  └─ apkpath.txt              ← 设备上已安装 APK 路径记录（仅参考）
-└─ .workbuddy/memory/          ← 工作记录（2026-12-16.md、2026-12-17.md，含踩坑与状态）
+│  ├─ deploy.sh                ← 构建后部署：安装 APK + 同步模块 3 文件 + 重启守护（依赖 D:\dev\tools 的 adb 与设备在线）
+│  ├─ deploy_daemon.sh         ← 设备端脚本：覆盖模块文件、杀旧守护、启动新守护
+│  ├─ eyes.py                  ← 平板/电视/VD 截图（Python + Pillow）
+│  └─ watch_*/tap_test/ghost_check/pull.cmd  ← 调试用的小脚本
+├─ .tools/debug.keystore       ← 打包签名密钥（保留同一签名才能覆盖安装）
+├─ memory/                     ← 工作记录（12-16、12-17；12-18 之后未单独记，细节见本文件与源码注释）
+├─ vd_principle_diagram.png / draw_*.py / 投屏原理图.html  ← 原理图与绘制脚本
+└─ .gitignore / .gitattributes
 ```
 
-**未包含**：JDK17、Android SDK、platform-tools（已统一到 `D:\dev\tools`，不随仓库分发）；`.tools/` 下的浏览器缓存、`jdk17.zip`、`pt.zip` 等临时文件（共 1.2GB）；`tmp/` 下大体积原始 PNG；构建中间产物 `probe/out/`（干净重编即可）。
+**未纳入 Git（本地忽略）**：根目录 `tmp_*.png`、`tmp_r_*.raw`、`c0.png`、`cur.png`、`g1–g5.png`、`home.png`、误建的 `%SystemDrive%/`、`.acl-reports/`、`tmp/`、`probe/out/`、`.tools/apkpath.txt`。JDK/SDK 在 `D:\dev\tools`，不进仓库。
+
+**关于两份 APK**：`module/y700ext/app/Y700Probe.apk` 是随模块安装的 APK 副本（12-19 用 build-tools 36 构建，sha256 `1d63ae99…`）；2026-12-21 用现有 build-tools 35.0.0 重编得到 `probe/out/probe.apk`（sha256 `61dc96a2…`，仅 d8 版本差异导致 dex 哈希不同，源码未变）。仓库保留 12-19 那份；`tools/deploy.sh` 部署时会把新构建的覆盖同步过去。
 
 ## 4. 开发环境（工具链统一在 `D:\dev\tools`）
 
@@ -111,82 +144,90 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 | adb | `D:\dev\tools\android-sdk\platform-tools\adb.exe` | 已在 PATH 内，可直接 `adb` |
 
 - 用户级环境变量已配置：`JAVA_HOME=D:\dev\tools\jdk17`、`ANDROID_HOME=D:\dev\tools\android-sdk`、`ANDROID_SDK_ROOT=D:\dev\tools\android-sdk`；PATH 追加了 `jdk17\bin`、`platform-tools`、`build-tools\35.0.0`、`cmdline-tools\latest\bin`，**新开终端**即生效。
-- 新电脑 / 重装系统：按上表装一份 JDK17 + Android SDK 到 `D:\dev\tools`，补同样的用户环境变量即可（`sdkmanager` 在 `cmdline-tools\latest\bin`，licenses 已接受）。
+- 新电脑 / 重装系统：按上表装一份 JDK17 + Android SDK 到 `D:\dev\tools`，补同样的用户环境变量即可。
 - **确认密钥**：项目内 `.tools\debug.keystore` 已随仓库附带；`build.bat` 在该文件不存在时会**重新生成**新密钥，那样旧 App 必须卸载重装才能覆盖安装。
 - **Python 3 + Pillow**（可选，仅 `tools/eyes.py` 截屏用）。
 - **Git Bash**（所有 adb 命令前加 `export MSYS_NO_PATHCONV=1` 防路径被改写）。
+- **Git**：仓库已初始化，`user.name=zhiyuedaren`、`user.email=354963935+zhiyuedaren@users.noreply.github.com`、`init.defaultBranch=main`，SSH 走 `ssh.github.com:443`。
 - **连设备**（同一 Wi-Fi；IP 可能变，先 `ping` 或看路由器）：
-   ```
-   adb connect 192.168.124.9:5555
-   adb devices
-   ```
-   原环境：平板 `192.168.124.9:5555`；小米电视 `192.168.124.7:5555`（用户授权可切 HDMI2/PC 模式）；IP 摄像头 `http://192.168.124.12:8080/shot.jpg`（供看真实电视画面，电量可能已耗尽，非必需）。
+  ```
+  adb connect 192.168.124.9:5555
+  adb devices
+  ```
+  原环境：平板 `192.168.124.9:5555`；小米电视 `192.168.124.7:5555`（用户授权可切 HDMI2/PC 模式）；IP 摄像头 `http://192.168.124.12:8080/shot.jpg`（供看真实电视画面，电量可能已耗尽，非必需）。
 
 ### 构建与部署
 
-- 构建（在项目 `probe\` 目录）：`build.bat`（PowerShell 或 cmd 均可；PowerShell 直接 `.\build.bat`）。成功输出 `BUILD_OK ...\probe\out\probe.apk`。
+- 构建（在项目 `probe\` 目录）：`build.bat`（PowerShell 或 cmd 均可；PowerShell 直接 `.\probe\build.bat`）。成功输出 `BUILD_OK ...\probe\out\probe.apk`。
 - 一键部署（Git Bash，在项目根目录）：`bash tools/deploy.sh`
-  做的事：`adb install -r probe/out/probe.apk`；把 `service.sh`、`module.prop`、`app/Y700Probe.apk` 推到 `/data/local/tmp`；调用 `tools/deploy_daemon.sh` 覆盖到 `/data/adb/modules/y700ext/` 并杀掉重启 `app_process` 守护进程。
+  做的事：`cp probe/out/probe.apk module/y700ext/app/Y700Probe.apk`；`adb install -r --no-incremental probe/out/probe.apk`；把 `service.sh`、`module.prop`、`app/Y700Probe.apk` 推到 `/data/local/tmp`；调用 `tools/deploy_daemon.sh` 覆盖到 `/data/adb/modules/y700ext/` 并把旧的 `app_process` 守护进程杀掉重启。
 - 手动启动 App（注意 `--display 0`，否则可能落到电视上变 ZUI 小窗）：
   ```
   adb -s 192.168.124.9:5555 shell "am start --display 0 -n com.y700.probe/.MainActivity"
   adb -s 192.168.124.9:5555 shell "am start --display 0 -n com.y700.probe/.MainActivity --ez auto true"   # 自动开始投送
   ```
 - 设备 root 语法：`adb shell "su 0 -c '...'"`（`su 0` 后命令需正确引用；`su 0 -c 'screencap ...'`）。
-- 看日志：`adb logcat -d -s Y700Probe:* Y700Injector:* Y700Pad:* Y700Desk:* Y700Bridge:* | tail -30`
+- 看日志：`adb logcat -d -s Y700Probe:* Y700Injector:* Y700Pad:* Y700Panel:* Y700Desk:* Y700Bridge:* | tail -40`
 - 删除模块（彻底停用，重启生效）：`adb shell "su 0 -c 'rm -rf /data/adb/modules/y700ext'"` 后重启；临时停守护：`su 0 -c 'for p in $(ps -A -o PID,NAME | awk "\$2==\"app_process\"{print \$1}"); do kill $p; done'`（`service.sh` 的守护循环可能再拉起，需先删模块或停循环）。
+- 常见失败排查：`com.y700.probe` 装不上的旧包冲突 → 卸载重装；`Bridge.isConnected()==false`（首页右上「守护未连接」）→ 守护没起，`su 0 -c 'cat /data/local/tmp/y700inj.log'` 看；VD 创建失败 `VdBridge createVd ... fail` → 看守护是否注册了 `y700vd`（日志 `svc registered y700vd`）以及 App 是否收到 HANDOVER 广播；投送后 App 内跳转被丢回主屏 → 确认 VD 带 `TRUSTED` 标志。
 
 ## 5. 看画面 / 验证方法
 
 - `python tools/eyes.py d0 tv` → 截平板（display 0）和电视（非 0 外接屏），缩放到 `tmp/shots/{d0,tv}.jpg`；`python tools/eyes.py vd` 尝试截虚拟屏。它用 `dumpsys SurfaceFlinger --display-id` 动态找 SurfaceFlinger display id，**没有写死 display id**。
 - 也可用 IP 摄像头看真实电视。
-- `inputs` 测试：`adb shell "input -d <vdId> tap x y"`（需要聚焦窗口可触摸；仅作对照，正式链路走 FIFO）。
+- `inputs` 测试：`adb shell "input -d <vdId> tap x y"`（仅作对照，正式链路走 FIFO）。
+- 调试广播（见 2.1 末尾）可远程切心跳对照模式 / 触控画像 / MOVE 合并。
+- 诊断 FIFO 命令：`tlist`（列 root task，查 displayId/顶层 Activity）、`tstat`（触控统计）、`vdtest` / `svc_test`（验证 root 侧 VD 与 Binder 注册）。
 
-## 6. 当前缺陷与未验证项（接手重点）
+## 6. 当前状态、未验证项与待办（接手重点）
 
-### A. 内置键盘文字输入只进第一个字符（阻塞）
-- 现象：内置键盘 `KbdView` 逐键发 `txt <base64>` / `key`；在 `PadTestActivity` 输入 `hi` 只有 `h` 到达；直接向 FIFO 写 `txt YWJj`（"abc"）也只有 `a`；系统 `input -d <vd> text abc` 正常。`Log.i` 显示守护进程对每个键都执行了注入且返回 true，但 App 只收到第一个字符。
-- 已做但未验证的修复：`Injector.txt` 与 `key` 从异步注入（`inj(ev)` → `injectInputEvent(ev, 0)`）改为同步注入 `injMode(ev, 1)`（`INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH`），并每次新建时间戳；最新 APK 已构建、已 `install -r`、模块 APK 与守护进程已更新，但最终验证被中断，**结果未知**。
-- 接手后第一步：`bash tools/deploy.sh` 确保设备在跑最新版；启动 App → 开始投送 → 打开测试页/任意可输入 App → 用内置键盘打 `abc`，看 `logcat -s Y700Pad:* Y700Injector:*` 与界面实际文本。
-- 若仍失败，备选方向：
-  1. 注入 `ACTION_DOWN` 与 `ACTION_UP` 用不同时间戳/稍加间隔，或分次冷却（InputDispatcher 对相同时间戳/连击可能去重）；
-  2. 不走键事件，改由 App 内 `InputConnection.commitText`（但需要目标 App 与输入法绑定，较复杂）；
-  3. 内置键盘直接调用系统输入法（让系统 IME 在虚拟屏显示/输入），或把焦点保持在 `PadTestActivity` 输入框时测试；
-  4. 用 `KeyEvent` 加 `FLAG_SOFT_KEYBOARD` / `SOURCE_KEYBOARD` 不同组合排查；
-  5. 临时用 root `input -d <vd> text` 兜底（体验差，但可验证目标 App 是否正常接收）。
-- 注：多指触摸（`mt`）、单指 `d/m/u`、`key` 在早期异步模式下已验证能送达（返回键/触摸曾成功）；文字问题特殊，先确认同步模式改动是否影响其它注入并回归。
+### A. 已实现并验证过的主要功能（12-16 ～ 12-19）
 
-### B. HDMI 自动进入扩展模式（代码已有，未验证）
-- `service.sh` 守护循环每秒读 `/sys/class/drm/card0-DP-1/status`，由非 connected→connected 时唤醒屏幕并 `am start --display 0 -n com.y700.probe/.MainActivity --ez auto true`；`MainActivity` 收到 `auto` 后延迟 500ms 调 `startCasting()`。
-- 未验证：开机时已插线是否能触发（起始 `last=""` 会触发）；拔线/重插；电视切换到别的 HDMI 源；`card0-DP-1` 路径在别的核/口是否一致；自动退出/拔出后清理；重复启动幂等。需要实测并补日志。service.sh 由用户/维护者手动同步到设备（`deploy.sh` 已做）。
+- 受信任虚拟屏（root 创建）+ 电视 `Presentation` + 平板预览同帧输出；分辨率 1440p / 1080p / 4K 选项（1440p 实测；1080p/4K 未做性能评估）。
+- 预览直接触控（多指）、触控板模式（`mm/mc/ms` + 指针）、内置键盘（ASCII，靠临时切 LatinIME 解决文字输入）、应用抽屉（上下滑动 + 惯性 + 长按固定/取消固定）、最近任务（最多 8 个，长按/✕ 移除）、VD 桌面（固定应用磁贴、横向滑动、长按移出）、控制条（返回/主页/多任务/键盘/应用/输入切换/断开）。
+- 兼容镜像整体移除；投送期临时切换/恢复输入法；`VdGuard` 防止 VD Activity 落到主屏；息屏/拔线自动退出；仅预览模式；首页防垃圾帧心跳；预览低分辨率缓冲与浮层降帧。
+- 「12-17 下午闪屏修复」「12-19 交互改造」细节见 `memory/2026-12-17.md` 与源码注释。
+
+### B. 仍需真机验证 / 回归的项
+
+1. **输入法恢复**：投送结束/拔线/息屏/守护被杀后，系统输入法应回到原值（ZUI 微信输入法）。重点验证：正常断开后 `settings get secure default_input_method` 是否等于原值；App 被杀但守护没收到 `ime_off` 时，守护进程下次启动的 `imeRecoverLeftover()` 是否恢复。
+2. **HDMI 自动进入扩展模式**（代码已有，未验证）：`service.sh` 守护循环每秒读 `/sys/class/drm/card0-DP-1/status`，非 connected→connected 时唤醒屏幕并 `am start --display 0 -n com.y700.probe/.MainActivity --ez auto true`；`MainActivity` 收到 `auto` 延迟 500ms `startCasting()`。待测：开机已插线、拔线/重插、电视切到别的 HDMI 源、自动触发幂等（已在投送时又被拉起）、路径在不同口是否一致。
+3. **内置键盘**：英文/数字/符号/Shift/退格/回车全量回归；**不支持中文**（内置键盘只发 ASCII，中文需另做 IME 方案或明确告知用户）。
+4. **键盘注入 `injSmart` 降级**：目标窗口未聚焦时是否从同步自动降级、恢复后是否回到同步（看 `Y700Injector` 日志 `inj slow ... -> async for 2s`）。
+5. **触控板模式 / 4K 分辨率 / 仅预览模式 / 应用抽屉与桌面长按固定** 的回归与性能（发热、帧率）。
+6. **兼容镜像移除后的清理**：`service.sh` 里的 `wm size/density reset` 只是开机兜底，保留无害；确认无残留入口引用 `MirrorOverlay` / `MirrorTileService` / `mirror*` 命令（源码已清）。
+7. **文档与原型滞后**：`docs/设计文档-v0.3.md` 未按当前实现重写（文首已加注说明）；`ui/mockup-v0.3.html` 仍含兼容镜像屏。
+8. **小问题**：`module.prop` versionCode=3 而 APK `AndroidManifest.xml` versionCode=2；调试日志较多（`logcat` 明文打印按键/注入结果），收尾时可降级；`VdProvider.java` 已弃用，可删或留作参考；`HomeView` 顶部说明仍写着“3 步”等文案，与当前交互基本一致。
 
 ### C. 其它待完善
-- 投送分辨率切换、输入模式（"直接触控" vs 鼠标模式）、设置持久化（SharedPreferences）等需回归。
-- `HomeView`/`CastChrome` 视觉与 `ui/mockup-v0.3.html` 对齐的细节打磨；`main` 右上角文字裁剪问题已修过一版（`tr2` 改为右对齐），需再确认。
-- 兼容镜像（兜底 `wm size 3040x1710`、`density 395`，15s 自动回滚、快捷磁贴还原、开机清理）仅做了基本可用性，需实测回滚与重启恢复。
-- 性能：2560×1440 vs 1920×1080 的清晰度/延迟/发热评估未做。
-- 调试日志较多（`logcat` 明文打印按键、注入结果），正式收尾时可降级/关闭。
-- ZUI 权限 `GET_INSTALLED_APP` 已放行；如换设备/重置需重新 `appops set`。
+
+- 投送中/浮层打开时预览不能停（停了会触发静止垃圾帧），只能降帧；若改渲染策略注意保留这一点。
+- ZUI 权限 `GET_INSTALLED_APP` 由 `service.sh` 每轮补设；换设备/重置需重新放行。
+- 应用面板/最近任务首次打开已有预热（`panel.prepare()`），若改图标加载注意保持。
 
 ## 7. 关键坑位清单（别重踩）
 
-1. **不要改 `wm size/density` 做正片方案**——那是兜底"兼容镜像"，主方案靠虚拟屏；主屏 3040×1904/440 不能动。
+1. **不要改 `wm size/density`**：兼容镜像已整体移除，主屏 3040×1904/440 不能动；`service.sh` 的 reset 只是开机清理。
 2. `am start` 到虚拟屏必须带 `--display <vdId> --windowingMode 1`；不带 `--display` 在插电视后可能落到电视屏幕。
-3. display id **动态变化**（重启/重插后可能是 2、3、4…）；只能通过 `DisplayManager.getDisplays()` 按 `Display.FLAG_PRESENTATION` / 名称（如 "Mi TV"）/ 非默认屏动态枚举，不能写死。分辨率/密度同理可动态读。
-4. 虚拟屏要 `PUBLIC | OWN_CONTENT_ONLY` 且不 trusted，否则 ZUI 任务栏会盖上来。
+3. display id **动态变化**（重启/重插后可能是 2、3、4…）；只能通过 `DisplayManager.getDisplays()` 按 `Display.FLAG_PRESENTATION` / 名称（如包含 HDMI/DP/外接）/ 非默认屏动态枚举，不能写死。分辨率/密度同理动态读。
+4. 虚拟屏必须由 **root 守护进程**创建并带 `PUBLIC | OWN_CONTENT_ONLY | TRUSTED(0x400)`：不受信任的 VD 会把第三方 App 内部 `startActivity` 丢回 display 0；缺 `OWN_CONTENT_ONLY` 会产生主屏镜像鬼影。
 5. GL 纹理坐标：`SurfaceTexture` 自带方向，顶点和纹理坐标要同向（`{-1,-1,0,0; 1,-1,1,0; -1,1,0,1; 1,1,1,1}` 顺序对应），不要预翻转，否则画面上下镜像。
 6. `bundle` 字符串参数用 `--es key value`（`--ez` 只接受布尔）。
-7. App 调 `su` 在 KernelSU 下看不见（命名空间隔离），本地 socket 被 SELinux 拒绝 → 保持 FIFO + 常驻 root 守护模式；FIFO 放 App 私有目录 `/data/user/0/com.y700.probe/files/inj.fifo`。
-8. 模块的 `system/` 不挂载（无 metamodule）——别把 APK 放 `/system/priv-app` 指望生效；需要特权就装 metamodule，但没必要且有副作用（会挂载其他模块如 hosts）。
-9. Bash 调 adb 前 `export MSYS_NO_PATHCONV=1`，否则 `/data/...` 被 Git Bash 转成 Windows 路径。
+7. App 调 `su` 在 KernelSU 下看不见（命名空间隔离），本地 socket 被 SELinux 拒绝 → 保持 FIFO + 常驻 root 守护模式；FIFO 放 App 私有目录 `/data/user/0/com.y700.probe/files/inj.fifo`。App 拿守护 Binder 走广播 `HANDOVER` + `VdReceiver`（`getService` hidden API 拦、`ContentProvider.call` 被拒）。
+8. 模块的 `system/` 不挂载（无 metamodule）——别把 APK 放 `/system/priv-app` 指望生效。
+9. Bash 调 adb 前 `export MSYS_NO_PATHCONV=1`，否则 `/data/...` 被 Git Bash 转成 Windows 路径；截图必须 `cmd /c "adb ... exec-out screencap -p > tmp_xxx.png"`（PowerShell 重定向会损坏 PNG）。
 10. `su 0 -c '...'` 引号/转义：单引号包整条命令，内层双引号；脚本推送后再执行更稳（`tools/deploy_daemon.sh`）。
-11. 用户要求平板常亮：`stay_on_while_plugged_in=15`（`service.sh` 开机设），App 自身 `FLAG_KEEP_SCREEN_ON`；别让息屏把 HDMI 弄退出。
-12. 用户每 ≤10 分钟要一次进度汇报；改动前说明、改后给可验证结果。
+11. 用户要求平板常亮：`stay_on_while_plugged_in=15`（`service.sh` 开机设），App 自身 `FLAG_KEEP_SCREEN_ON`（可在首页设置关）；别让息屏把 HDMI 弄退出。
+12. **ZUI 微信输入法会吞 VD 上的注入键 DOWN**：投送期间必须切 `com.android.inputmethod.latin/.LatinIME`，退出必须恢复（备份文件 `/data/local/tmp/y700_ime_backup`）。
+13. **同步注入在无焦点窗口会阻塞 5 秒**：触控默认走异步 + 事件时间取注入时刻（`tprof 2`）；键盘走 `injSmart`（默认同步、慢则 2 秒异步窗口）。
+14. 投送中/浮层打开时预览**只能降帧不能停**；首页插外接屏静止时必须有心跳无效区，否则内屏闪垃圾帧；`HomeView`/`CastChrome` 状态没变不要 `invalidate`。
+15. 用户每 ≤10 分钟要一次进度汇报；改动前说明、改后给可验证结果。
+16. 仓库 `main` 分支、Private；提交前确认 `git status`，不要带入 `tmp_*.png`、`probe/out/`、`.acl-reports/`、`tmp/` 等本地垃圾（已在 `.gitignore`）。
 
 ## 8. 建议的下一步顺序
 
-1. 复测键盘文字注入（见 6A），修好后跑通：内置键盘在 `PadTestActivity` 输入英文/数字/退格/回车/中文（中文需输入法方案，若内置键盘不做中文则明确告知用户）。
-2. 验证并加固 HDMI 自动进入/拔出清理/重插（6B），补日志与幂等保护（例如 `auto` 只在未投送时触发，避免重复）。
-3. 按 `docs/设计文档-v0.3.md` 走查主界面、投送中界面、兼容镜像弹层与 `ui/mockup-v0.3.html` 的差异并打磨。
-4. 回归：双指、滚动、长按、应用面板分页/启动、最近任务、关闭投送后 TV 回 PC 桌面/平板回桌面、重启恢复、异常断电后无残留。
-5. 性能与画质（1440p vs 1080p；必要时评估 4K 输出），收尾清理调试日志与临时脚本。
+1. 真机跑一遍 6B 的输入法恢复 + HDMI 自动进入/拔出清理/重插，修掉发现的问题并补日志/幂等保护。
+2. 回归内置键盘（英文/数字/符号/退格/回车）与 `injSmart` 降级；明确中文输入策略。
+3. 按 `docs/设计文档-v0.3.md` 与 `ui/mockup-v0.3.html` 走查首页、投送中界面、控制条、应用抽屉/桌面与当前实现的差异并打磨（注意兼容镜像已删）。
+4. 回归：双指、滚动、长按、应用抽屉固定/取消、最近任务、关闭投送后 TV 回 PC 桌面/平板回桌面、重启恢复、异常断电后无残留。
+5. 性能与画质（1080p / 1440p / 4K），收尾清理调试日志与临时脚本，必要时把 VdProvider 等弃用代码删掉，统一 versionCode。
