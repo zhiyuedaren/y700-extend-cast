@@ -71,6 +71,14 @@ public class AppPanel extends View {
     static final int[] CAT_GLYPH_FG = {0xFFFFB39A, 0xFFF2C578, 0xFF7BEBC2, 0xFF9ACBF2, 0xFFCAB6F0, 0xFFA9B9B2};
     static final int[] CAT_GLYPH_BG = {0x26FF7A76, 0x24F2B866, 0x214ADEA8, 0x247DB7E8, 0x24B194EB, 0x12FFFFFF};
 
+    // 画布 1600×1002 按 s≈1.9 铺满平板物理屏后，字号只相当于约 0.69sp，整面板偏小；
+    // fp() 统一放大 FONT 倍，使正文接近 sp 字号、与首页一致。要调大小只改 FONT。
+    static final float FONT = 1.4f;
+
+    static TextPaint fp(float size, int color, android.graphics.Typeface tf) {
+        return U.text(size * FONT, color, tf);
+    }
+
     Listener listener;
     Handler h = new Handler(Looper.getMainLooper());
     float s = 1f, offX = 0f, offY = 0f;
@@ -350,8 +358,8 @@ public class AppPanel extends View {
         // 品牌
         U.rr(c, 22, 30, 42, 42, 13, U.fill(0xFF42D8A1));
         drawCast(c, 43, 51, 24, COL_INK);
-        c.drawText("应用与任务", 76, 50, U.text(18, 0xFFF4F8F5, U.BOLD));
-        c.drawText("Y700 扩展投送", 76, 68, U.text(11, COL_DIM, U.SANS));
+        c.drawText("应用与任务", 76, 50, fp(18, 0xFFF4F8F5, U.BOLD));
+        c.drawText("Y700 扩展投送", 76, 68, fp(11, COL_DIM, U.SANS));
         U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.fill(0x0FFFFFFF));
         U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.stroke(0x1AFFFFFF, 1));
         U.iconClose(c, rClose.centerX(), rClose.centerY(), 17, 0xFFB9CBC2);
@@ -361,11 +369,11 @@ public class AppPanel extends View {
         if (!run) {
             String cnt = String.valueOf(tasksValid ? tasks.size() : 0);
             // 运行中数量徽标
-            U.rr(c, 190, 186, 30, 24, 9, U.fill(0x13FFFFFF));
-            TextPaint cp = U.text(12.5f, 0xFFB9CBC2, U.BOLD); cp.setTextAlign(Paint.Align.CENTER);
-            c.drawText(cnt, 205, 203, cp); cp.setTextAlign(Paint.Align.LEFT);
+            U.rr(c, 180, 186, 42, 24, 9, U.fill(0x13FFFFFF));
+            TextPaint cp = fp(12.5f, 0xFFB9CBC2, U.BOLD); cp.setTextAlign(Paint.Align.CENTER);
+            c.drawText(cnt, 201, 203, cp); cp.setTextAlign(Paint.Align.LEFT);
         }
-        c.drawText("应用分类", 34, 271, U.text(11.5f, COL_FAINT, U.BOLD));
+        c.drawText("应用分类", 34, 271, fp(11.5f, COL_FAINT, U.BOLD));
         // 分类行
         for (int i = -1; i < CAT_NAMES.length; i++) {
             RectF r = i < 0 ? rCats[0] : rCats[i];
@@ -378,11 +386,11 @@ public class AppPanel extends View {
             int bg = i < 0 ? 0x1EFFFFFF : CAT_GLYPH_BG[i];
             if (active && i >= 0) { /* keep category colour */ }
             U.rr(c, 34, top + 9, 26, 26, 8, U.fill(bg));
-            TextPaint gp = U.text(12, fg, U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
+            TextPaint gp = fp(12, fg, U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
             c.drawText(glyph, 47, top + 27, gp); gp.setTextAlign(Paint.Align.LEFT);
-            c.drawText(name, 71, top + 28, U.text(14.5f, active ? 0xFFF0F6F3 : 0xFFAABBB2, active ? U.MED : U.SANS));
+            c.drawText(name, 71, top + 28, fp(14.5f, active ? 0xFFF0F6F3 : 0xFFAABBB2, active ? U.MED : U.SANS));
             int n = i < 0 ? all.size() : countCat(all, i);
-            TextPaint np = U.text(12.5f, active ? 0xFFB5C8BF : COL_FAINT, U.SANS); np.setTextAlign(Paint.Align.RIGHT);
+            TextPaint np = fp(12.5f, active ? 0xFFB5C8BF : COL_FAINT, U.SANS); np.setTextAlign(Paint.Align.RIGHT);
             c.drawText(String.valueOf(n), 222, top + 27, np); np.setTextAlign(Paint.Align.LEFT);
         }
         // 底部虚拟屏卡片
@@ -390,17 +398,17 @@ public class AppPanel extends View {
         U.rr(c, 22, y, 212, 134, 20, U.fill(0x0EFFFFFF));
         U.rr(c, 22, y, 212, 134, 20, U.stroke(0x14FFFFFF, 1));
         c.drawCircle(43, y + 25, 4, U.fill(COL_JADE));
-        c.drawText("虚拟屏", 54, y + 30, U.text(13.5f, 0xFFE3EEE8, U.MED));
-        TextPaint rp = U.text(11.5f, COL_DIM, U.SANS); rp.setTextAlign(Paint.Align.RIGHT);
+        c.drawText("虚拟屏", 54, y + 26, fp(13.5f, 0xFFE3EEE8, U.MED));
+        TextPaint rp = fp(11.5f, COL_DIM, U.SANS); rp.setTextAlign(Paint.Align.RIGHT);
         int vd = vdId();
         int[] res = vdResolution();
-        c.drawText(res[0] + "×" + res[1], 218, y + 30, rp); rp.setTextAlign(Paint.Align.LEFT);
+        c.drawText(res[0] + "×" + res[1], 218, y + 48, rp); rp.setTextAlign(Paint.Align.LEFT);
         U.rr(c, 38, y + 54, 89, 62, 13, U.fill(0x33000000));
         U.rr(c, 135, y + 54, 83, 62, 13, U.fill(0x33000000));
-        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 48, y + 88, U.text(23, 0xFFF2F7F4, U.BOLD));
-        c.drawText("运行任务", 48, y + 106, U.text(11, COL_DIM, U.SANS));
-        c.drawText(String.valueOf(pinnedKeys.size()), 145, y + 88, U.text(23, 0xFFF2F7F4, U.BOLD));
-        c.drawText("首页快捷方式", 145, y + 106, U.text(11, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 48, y + 88, fp(23, 0xFFF2F7F4, U.BOLD));
+        c.drawText("运行任务", 48, y + 106, fp(11, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(pinnedKeys.size()), 138, y + 88, fp(23, 0xFFF2F7F4, U.BOLD));
+        c.drawText("首页快捷方式", 138, y + 106, fp(11, COL_DIM, U.SANS));
     }
 
     int[] vdResolution() {
@@ -430,25 +438,25 @@ public class AppPanel extends View {
         float cy = r.centerY();
         if (icon == U.HIT_GRID) U.iconGrid(c, r.left + 25, cy, 23, active ? COL_JADE : 0xFF8EA39A);
         else U.iconLayers(c, r.left + 25, cy, 23, active ? COL_JADE : 0xFF8EA39A);
-        c.drawText(label, r.left + 48, cy + 5, U.text(15.5f, active ? COL_JADE_SOFT : 0xFFA5B8AF, active ? U.MED : U.SANS));
+        c.drawText(label, r.left + 48, cy + 5, fp(15.5f, active ? COL_JADE_SOFT : 0xFFA5B8AF, active ? U.MED : U.SANS));
     }
 
     // ---------------- 应用库 ----------------
     void drawLibrary(Canvas c) {
-        c.drawText("应用库", 296, 66, U.text(35, 0xFFF4F8F5, U.BOLD));
-        c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, U.text(14, COL_DIM, U.SANS));
+        c.drawText("应用库", 296, 66, fp(35, 0xFFF4F8F5, U.BOLD));
+        c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
         // 已固定概览条
         U.rr(c, 296, 122, 1264, 68, 20, U.fill(0x1A4ADEA8));
         U.rr(c, 296, 122, 1264, 68, 20, U.stroke(0x304ADEA8, 1));
         U.iconPin(c, 321, 156, 18, COL_JADE_SOFT);
-        c.drawText("已固定到首页", 338, 161, U.text(14, COL_JADE_SOFT, U.MED));
-        TextPaint np = U.text(12, 0xFF8FAEA1, U.SANS);
-        c.drawText(pinnedKeys.size() + " / 12", 338 + U.text(14, COL_JADE_SOFT, U.MED).measureText("已固定到首页") + 8, 160, np);
+        c.drawText("已固定到首页", 338, 161, fp(14, COL_JADE_SOFT, U.MED));
+        TextPaint np = fp(12, 0xFF8FAEA1, U.SANS);
+        c.drawText(pinnedKeys.size() + " / 12", 338 + fp(14, COL_JADE_SOFT, U.MED).measureText("已固定到首页") + 8, 160, np);
         float sx = 480;
         for (DeskPins.Item pi : DeskPins.list(getContext())) {
             if (sx > 1180) break;
             String lbl = pi.label == null ? pi.pkg : pi.label;
-            TextPaint lp = U.text(13, COL_SOFT, U.SANS);
+            TextPaint lp = fp(13, COL_SOFT, U.SANS);
             float w = 7 + 28 + 8 + lp.measureText(lbl) + 12;
             if (sx + w > 1260) break;
             U.rr(c, sx, 136, w, 40, 13, U.fill(0x7A07110D));
@@ -459,12 +467,12 @@ public class AppPanel extends View {
             c.drawText(lbl, sx + 42, 161, lp);
             sx += w + 9;
         }
-        TextPaint tip = U.text(12.5f, 0xFF829A90, U.SANS); tip.setTextAlign(Paint.Align.RIGHT);
+        TextPaint tip = fp(12.5f, 0xFF829A90, U.SANS); tip.setTextAlign(Paint.Align.RIGHT);
         c.drawText("亮起的图钉 = 已固定 · 点按即可取消", 1540, 160, tip); tip.setTextAlign(Paint.Align.LEFT);
 
         cardHits.clear();
         if (!loaded) {
-            TextPaint p = U.text(17, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
+            TextPaint p = fp(17, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
             c.drawText("正在加载应用…", 928, 480, p); p.setTextAlign(Paint.Align.LEFT);
             return;
         }
@@ -491,12 +499,12 @@ public class AppPanel extends View {
             if (list.isEmpty()) continue;
             // 分类标题
             U.rr(c, 296, y, 24, 24, 8, U.fill(CAT_GLYPH_BG[cat]));
-            TextPaint gp = U.text(11.5f, CAT_GLYPH_FG[cat], U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
+            TextPaint gp = fp(11.5f, CAT_GLYPH_FG[cat], U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
             c.drawText(CAT_GLYPHS[cat], 308, y + 17, gp); gp.setTextAlign(Paint.Align.LEFT);
-            c.drawText(CAT_NAMES[cat], 330, y + 19, U.text(17.5f, 0xFFEDF4F0, U.BOLD));
-            float tw = U.text(17.5f, 0xFFEDF4F0, U.BOLD).measureText(CAT_NAMES[cat]);
-            c.drawText(list.size() + " 个应用", 340 + tw, y + 18, U.text(12.5f, COL_FAINT, U.SANS));
-            int lx = (int) (352 + tw + U.text(12.5f, COL_FAINT, U.SANS).measureText(list.size() + " 个应用"));
+            c.drawText(CAT_NAMES[cat], 330, y + 19, fp(17.5f, 0xFFEDF4F0, U.BOLD));
+            float tw = fp(17.5f, 0xFFEDF4F0, U.BOLD).measureText(CAT_NAMES[cat]);
+            c.drawText(list.size() + " 个应用", 340 + tw, y + 18, fp(12.5f, COL_FAINT, U.SANS));
+            int lx = (int) (352 + tw + fp(12.5f, COL_FAINT, U.SANS).measureText(list.size() + " 个应用"));
             Paint line = U.fill(0xFFFFFFFF);
             line.setShader(new LinearGradient(lx, 0, 1560, 0, new int[]{0x13FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
             c.drawRect(lx, y + 11, 1560, y + 12, line);
@@ -515,7 +523,7 @@ public class AppPanel extends View {
                     U.rr(c, x, yy, cw, 128, 21, U.stroke(0x13FFFFFF, 1));
                 }
                 drawIcon(c, a.icon, x + cw / 2, yy + 49, 58, a.label);
-                TextPaint lp = U.text(15, pinned ? 0xFFF3F8F5 : 0xFFE6EFEA, U.SANS); lp.setTextAlign(Paint.Align.CENTER);
+                TextPaint lp = fp(15, pinned ? 0xFFF3F8F5 : 0xFFE6EFEA, U.SANS); lp.setTextAlign(Paint.Align.CENTER);
                 String lbl = ellipsize(a.label, lp, cw - 24);
                 c.drawText(lbl, x + cw / 2, yy + 103, lp); lp.setTextAlign(Paint.Align.LEFT);
                 // 可见图钉
@@ -563,40 +571,40 @@ public class AppPanel extends View {
             }
         }
         U.rr(c, cx - size / 2, cy - size / 2, size, size, size * 0.26f, U.fill(0xFF1A2622));
-        TextPaint p = U.text(size * 0.38f, COL_JADE_SOFT, U.BOLD); p.setTextAlign(Paint.Align.CENTER);
+        TextPaint p = fp(size * 0.38f, COL_JADE_SOFT, U.BOLD); p.setTextAlign(Paint.Align.CENTER);
         String ch = (label == null || label.isEmpty()) ? "?" : label.substring(0, 1);
         c.drawText(ch, cx, cy + size * 0.14f, p); p.setTextAlign(Paint.Align.LEFT);
     }
 
     // ---------------- 运行中 ----------------
     void drawTasks(Canvas c) {
-        c.drawText("运行中", 296, 66, U.text(35, 0xFFF4F8F5, U.BOLD));
-        float tw = U.text(35, 0xFFF4F8F5, U.BOLD).measureText("运行中");
+        c.drawText("运行中", 296, 66, fp(35, 0xFFF4F8F5, U.BOLD));
+        float tw = fp(35, 0xFFF4F8F5, U.BOLD).measureText("运行中");
         int n = tasksValid ? tasks.size() : 0;
         String cnt = n + " 个任务";
-        float pw = U.text(13, COL_JADE_SOFT, U.MED).measureText(cnt) + 38;
+        float pw = fp(13, COL_JADE_SOFT, U.MED).measureText(cnt) + 38;
         U.rr(c, 296 + tw + 14, 44, pw, 30, 11, U.fill(0x1F4ADEA8));
         U.rr(c, 296 + tw + 14, 44, pw, 30, 11, U.stroke(0x3B4ADEA8, 1));
         c.drawCircle(296 + tw + 30, 59, 3, U.fill(COL_JADE));
-        c.drawText(cnt, 296 + tw + 40, 64, U.text(13, COL_JADE_SOFT, U.MED));
-        c.drawText("这些应用正在扩展虚拟屏里运行，平板的系统最近任务看不到它们，请在这里查看和关闭。", 296, 99, U.text(14, COL_DIM, U.SANS));
+        c.drawText(cnt, 296 + tw + 40, 64, fp(13, COL_JADE_SOFT, U.MED));
+        c.drawText("这些应用正在扩展虚拟屏里运行，平板的系统最近任务看不到它们，请在这里查看和关闭。", 296, 99, fp(14, COL_DIM, U.SANS));
         // 全部关闭
         boolean has = tasksValid && !tasks.isEmpty();
         U.rr(c, rAllClose.left, rAllClose.top, rAllClose.width(), rAllClose.height(), 15, U.fill(has ? 0x1AFF7A76 : 0x0AFFFFFF));
         U.rr(c, rAllClose.left, rAllClose.top, rAllClose.width(), rAllClose.height(), 15, U.stroke(has ? 0x45FF7A76 : 0x12FFFFFF, 1));
         U.iconClose(c, rAllClose.left + 24, rAllClose.centerY(), 17, has ? COL_CORAL_TEXT : 0x6673827A);
-        c.drawText("全部关闭", rAllClose.left + 42, rAllClose.centerY() + 5, U.text(14, has ? COL_CORAL_TEXT : 0x6673827A, U.MED));
+        c.drawText("全部关闭", rAllClose.left + 42, rAllClose.centerY() + 5, fp(14, has ? COL_CORAL_TEXT : 0x6673827A, U.MED));
 
         taskHits.clear();
         if (!tasksValid) {
-            TextPaint p = U.text(18, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
+            TextPaint p = fp(18, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
             c.drawText("正在读取虚拟屏任务…", 928, 320, p); p.setTextAlign(Paint.Align.LEFT);
         } else if (tasks.isEmpty()) {
             U.rr(c, 760, 196, 336, 64, 22, U.fill(0x0FFFFFFF));
             U.rr(c, 760, 196, 336, 64, 22, U.stroke(0x14FFFFFF, 1));
-            TextPaint p = U.text(18, 0xFFAFC2B8, U.MED); p.setTextAlign(Paint.Align.CENTER);
+            TextPaint p = fp(18, 0xFFAFC2B8, U.MED); p.setTextAlign(Paint.Align.CENTER);
             c.drawText("虚拟屏里没有正在运行的任务", 928, 235, p); p.setTextAlign(Paint.Align.LEFT);
-            TextPaint p2 = U.text(13.5f, COL_DIM, U.SANS); p2.setTextAlign(Paint.Align.CENTER);
+            TextPaint p2 = fp(13.5f, COL_DIM, U.SANS); p2.setTextAlign(Paint.Align.CENTER);
             c.drawText("从左侧「应用库」点按应用即可打开", 928, 300, p2); p2.setTextAlign(Paint.Align.LEFT);
         } else {
             int rows = (tasks.size() + 1) / 2;
@@ -616,7 +624,7 @@ public class AppPanel extends View {
                 // 左侧淡色点缀条
                 U.rr(c, x, y + 28, 3, 158, 2, U.fill(0x884ADEA8));
                 drawIcon(c, g.icon, x + 24 + 32, y + 23 + 32, 64, g.label);
-                TextPaint np = U.text(20, 0xFFF3F8F5, U.BOLD);
+                TextPaint np = fp(20, 0xFFF3F8F5, U.BOLD);
                 c.drawText(ellipsize(g.label, np, 360), x + 104, y + 52, np);
                 float nameW = Math.min(360, np.measureText(g.label));
                 // 运行状态胶囊
@@ -626,28 +634,28 @@ public class AppPanel extends View {
                 U.rr(c, stX, y + 33, stW, 25, 8, U.fill(0x1F4ADEA8));
                 U.rr(c, stX, y + 33, stW, 25, 8, U.stroke(0x3B4ADEA8, 1));
                 c.drawCircle(stX + 15, y + 45.5f, 3, U.fill(COL_JADE));
-                c.drawText("虚拟屏运行中", stX + 24, y + 50, U.text(11.5f, COL_JADE_SOFT, U.MED));
-                c.drawText("虚拟屏真实任务 · " + g.count + " 个窗口", x + 104, y + 81, U.text(12.5f, COL_DIM, U.SANS));
+                c.drawText("虚拟屏运行中", stX + 24, y + 50, fp(11.5f, COL_JADE_SOFT, U.MED));
+                c.drawText("虚拟屏真实任务 · " + g.count + " 个窗口", x + 104, y + 81, fp(12.5f, COL_DIM, U.SANS));
                 // 底部标签
                 boolean pin = isTaskPinned(g);
                 float tx = x + 24;
                 if (pin) {
-                    float tagW = 126;
+                    float tagW = 140;
                     U.rr(c, tx, y + 150, tagW, 29, 10, U.fill(0x1A4ADEA8));
                     U.rr(c, tx, y + 150, tagW, 29, 10, U.stroke(0x314ADEA8, 1));
                     U.iconPin(c, tx + 16, y + 164.5f, 14, 0xFFA9F2D7);
-                    c.drawText("已固定到首页", tx + 27, y + 169.5f, U.text(12, 0xFFA9F2D7, U.SANS));
+                    c.drawText("已固定到首页", tx + 27, y + 169.5f, fp(12, 0xFFA9F2D7, U.SANS));
                     tx += tagW + 8;
                 } else {
                     float tagW = 102;
                     U.rr(c, tx, y + 150, tagW, 29, 10, U.fill(0x0BFFFFFF));
                     U.rr(c, tx, y + 150, tagW, 29, 10, U.stroke(0x11FFFFFF, 1));
-                    c.drawText("未固定首页", tx + 12, y + 169.5f, U.text(12, 0xFF9FB5AB, U.SANS));
+                    c.drawText("未固定首页", tx + 12, y + 169.5f, fp(12, 0xFF9FB5AB, U.SANS));
                     tx += tagW + 8;
                 }
-                U.rr(c, tx, y + 150, 78, 29, 10, U.fill(0x0BFFFFFF));
-                U.rr(c, tx, y + 150, 78, 29, 10, U.stroke(0x11FFFFFF, 1));
-                c.drawText("任务 " + g.count + " 个", tx + 10, y + 169.5f, U.text(12, 0xFF9FB5AB, U.SANS));
+                U.rr(c, tx, y + 150, 134, 29, 10, U.fill(0x0BFFFFFF));
+                U.rr(c, tx, y + 150, 134, 29, 10, U.stroke(0x11FFFFFF, 1));
+                c.drawText("任务 " + g.count + " 个", tx + 10, y + 169.5f, fp(12, 0xFF9FB5AB, U.SANS));
                 // 右侧动作
                 float stopW = 90, openW = 118;
                 float stopR = x + 623 - 24, stopL = stopR - stopW;
@@ -656,11 +664,11 @@ public class AppPanel extends View {
                 U.rr(c, openL, by, openW, 43, 14, U.fill(0x0FFFFFFF));
                 U.rr(c, openL, by, openW, 43, 14, U.stroke(0x17FFFFFF, 1));
                 U.iconArrowUpRight(c, openL + 25, by + 21.5f, 17, COL_SOFT);
-                c.drawText("切回前台", openL + 38, by + 27, U.text(13.5f, COL_SOFT, U.MED));
+                c.drawText("切回前台", openL + 38, by + 27, fp(13.5f, COL_SOFT, U.MED));
                 U.rr(c, stopL, by, stopW, 43, 14, U.fill(0x1DFF7A76));
                 U.rr(c, stopL, by, stopW, 43, 14, U.stroke(0x4CFF7A76, 1));
                 U.iconPower(c, stopL + 27, by + 21.5f, 17, 0xFFFFB0AA);
-                c.drawText("关闭", stopL + 43, by + 27, U.text(13.5f, 0xFFFFB0AA, U.MED));
+                c.drawText("关闭", stopL + 43, by + 27, fp(13.5f, 0xFFFFB0AA, U.MED));
                 TaskHit hit = new TaskHit(); hit.group = g;
                 hit.card.set(x, y, x + 623, y + 214);
                 hit.open.set(openL, by, openL + openW, by + 43);
@@ -681,10 +689,10 @@ public class AppPanel extends View {
         U.rr(c, 296, 830, 1264, 118, 23, U.stroke(0x2B7DB7E8, 1));
         U.rr(c, 320, 860, 48, 48, 16, U.fill(0x217DB7E8));
         U.iconInfo(c, 344, 884, 24, 0xFFA6D5F7);
-        c.drawText("这里的「关闭」只结束虚拟屏内的这一个应用任务", 386, 871, U.text(16, 0xFFEAF3F8, U.BOLD));
-        c.drawText("等同从最近任务划走它：不会卸载应用、不会强制停止平板上的同一应用，也不会移除首页快捷方式。", 386, 899, U.text(13.5f, 0xFF90A9B5, U.SANS));
-        c.drawText("只有应用卡死时，才需要长按任务卡片选择「强制停止」。", 386, 923, U.text(13.5f, 0xFF90A9B5, U.SANS));
-        TextPaint foot = U.text(12.5f, 0xFF667D73, U.SANS); foot.setTextAlign(Paint.Align.CENTER);
+        c.drawText("这里的「关闭」只结束虚拟屏内的这一个应用任务", 386, 871, fp(16, 0xFFEAF3F8, U.BOLD));
+        c.drawText("等同从最近任务划走它：不会卸载应用、不会强制停止平板上的同一应用，也不会移除首页快捷方式。", 386, 899, fp(13.5f, 0xFF90A9B5, U.SANS));
+        c.drawText("只有应用卡死时，才需要长按任务卡片选择「强制停止」。", 386, 923, fp(13.5f, 0xFF90A9B5, U.SANS));
+        TextPaint foot = fp(12.5f, 0xFF667D73, U.SANS); foot.setTextAlign(Paint.Align.CENTER);
         c.drawText("虚拟屏真实任务 · 按最近使用排序 · 关闭后仍可从应用库重新打开", 928, 978, foot); foot.setTextAlign(Paint.Align.LEFT);
     }
 
@@ -700,8 +708,8 @@ public class AppPanel extends View {
 
     void drawSnack(Canvas c) {
         if (SystemClock.uptimeMillis() >= snackUntil || snackMsg == null || snackMsg.isEmpty()) return;
-        TextPaint mp = U.text(14.5f, 0xFFEDF5F0, U.MED);
-        TextPaint ap = U.text(14.5f, COL_JADE_SOFT, U.BOLD);
+        TextPaint mp = fp(14.5f, 0xFFEDF5F0, U.MED);
+        TextPaint ap = fp(14.5f, COL_JADE_SOFT, U.BOLD);
         float mw = mp.measureText(snackMsg);
         float aw = snackAction.isEmpty() ? 0 : ap.measureText(snackAction);
         snackW = 30 + mw + (snackAction.isEmpty() ? 0 : 26 + aw + 18);
@@ -740,10 +748,10 @@ public class AppPanel extends View {
             cancel = "取消"; confirm = "全部关闭";
         }
         float dw = 584, dx = (W - dw) / 2f;
-        TextPaint bp = U.text(14.5f, 0xFF9EB3A9, U.SANS);
+        TextPaint bp = fp(14.5f, 0xFF9EB3A9, U.SANS);
         float noteW = 506;
         // 手动折行计算高度
-        List<String> bodyLines = wrap(body, bp, 470), noteLines = wrap(note, U.text(13, 0xFFA8D7C6, U.SANS), noteW - 62);
+        List<String> bodyLines = wrap(body, bp, 470), noteLines = wrap(note, fp(13, 0xFFA8D7C6, U.SANS), noteW - 62);
         float noteH = 24 + noteLines.size() * 21;
         float dh = 34 + 78 + 19 + 16 + 8 + 34 + 12 + bodyLines.size() * 25 + 19 + noteH + 25 + 54 + 32;
         float top = (H - dh) / 2f, x = dx;
@@ -764,13 +772,13 @@ public class AppPanel extends View {
         c.drawCircle(bx, by, 13.5f, U.fill(coral ? 0xFF3B1C19 : 0xFF3B2B17));
         if (dialogType == 2) U.iconPower(c, bx, by, 15, 0xFFFFB0AA); else U.iconPin(c, bx, by, 15, coral ? 0xFFFFB0AA : 0xFFFFD08C);
         float ty = cy + 39 + 19 + 16;
-        TextPaint kp = U.text(11.5f, dialogType == 2 ? 0xFFE0A982 : 0xFF7F9B90, U.BOLD); kp.setTextAlign(Paint.Align.CENTER);
+        TextPaint kp = fp(11.5f, dialogType == 2 ? 0xFFE0A982 : 0xFF7F9B90, U.BOLD); kp.setTextAlign(Paint.Align.CENTER);
         c.drawText(kicker, x + dw / 2, ty + 12, kp);
         ty += 16 + 8 + 26;
-        TextPaint tp = U.text(24, 0xFFF4F8F5, U.BOLD); tp.setTextAlign(Paint.Align.CENTER);
+        TextPaint tp = fp(24, 0xFFF4F8F5, U.BOLD); tp.setTextAlign(Paint.Align.CENTER);
         c.drawText(title, x + dw / 2, ty, tp);
         ty += 12;
-        TextPaint bd = U.text(14.5f, 0xFF9EB3A9, U.SANS); bd.setTextAlign(Paint.Align.CENTER);
+        TextPaint bd = fp(14.5f, 0xFF9EB3A9, U.SANS); bd.setTextAlign(Paint.Align.CENTER);
         for (String ln : bodyLines) { ty += 25; c.drawText(ln, x + dw / 2, ty, bd); }
         bd.setTextAlign(Paint.Align.LEFT);
         ty += 19;
@@ -782,7 +790,7 @@ public class AppPanel extends View {
         U.rr(c, x + 39, ty, noteW, noteH, 15, U.stroke(noteBorder, 1));
         if (dialogType == 2) U.iconInfo(c, x + 39 + 26, ty + 23, 17, dialogType == 2 ? 0xFFFFB0AA : COL_JADE);
         else U.iconPin(c, x + 39 + 26, ty + 23, 17, COL_JADE);
-        TextPaint npn = U.text(13, noteFg, U.SANS);
+        TextPaint npn = fp(13, noteFg, U.SANS);
         float ny = ty + 12;
         for (String ln : noteLines) { ny += 21; c.drawText(ln, x + 39 + 46, ny - 5, npn); }
         ty += noteH + 25;
@@ -792,13 +800,13 @@ public class AppPanel extends View {
         rDialogConfirm.set(rDialogCancel.right + gapB, ty, rDialogCancel.right + gapB + confirmW, ty + 54);
         U.rr(c, rDialogCancel.left, rDialogCancel.top, rDialogCancel.width(), rDialogCancel.height(), 17, U.fill(0x11FFFFFF));
         U.rr(c, rDialogCancel.left, rDialogCancel.top, rDialogCancel.width(), rDialogCancel.height(), 17, U.stroke(0x1DFFFFFF, 1));
-        TextPaint cbp = U.text(15.5f, 0xFFE1ECE6, U.MED); cbp.setTextAlign(Paint.Align.CENTER);
+        TextPaint cbp = fp(15.5f, 0xFFE1ECE6, U.MED); cbp.setTextAlign(Paint.Align.CENTER);
         c.drawText(cancel, rDialogCancel.centerX(), rDialogCancel.centerY() + 5.5f, cbp);
         Paint danger = U.fill(0xFFFFFFFF);
         if (dialogType == 2) danger.setShader(new LinearGradient(0, rDialogConfirm.top, 0, rDialogConfirm.bottom, new int[]{0xFFFFD38B, 0xFFF5B45C, 0xFFE99D42}, null, Shader.TileMode.CLAMP));
         else danger.setShader(new LinearGradient(0, rDialogConfirm.top, 0, rDialogConfirm.bottom, new int[]{0xFFFF9A94, 0xFFFF7A76, 0xFFF2615D}, null, Shader.TileMode.CLAMP));
         U.rr(c, rDialogConfirm.left, rDialogConfirm.top, rDialogConfirm.width(), rDialogConfirm.height(), 17, danger);
-        TextPaint cfp = U.text(15.5f, dialogType == 2 ? 0xFF2E1B04 : 0xFF300B09, U.BOLD); cfp.setTextAlign(Paint.Align.CENTER);
+        TextPaint cfp = fp(15.5f, dialogType == 2 ? 0xFF2E1B04 : 0xFF300B09, U.BOLD); cfp.setTextAlign(Paint.Align.CENTER);
         float ctw = cfp.measureText(confirm);
         float iconW = 19 + 7;
         c.drawText(confirm, rDialogConfirm.centerX() + iconW / 2 - 1, rDialogConfirm.centerY() + 5.5f, cfp);
