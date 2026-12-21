@@ -393,22 +393,16 @@ public class AppPanel extends View {
             TextPaint np = fp(12.5f, active ? 0xFFB5C8BF : COL_FAINT, U.SANS); np.setTextAlign(Paint.Align.RIGHT);
             c.drawText(String.valueOf(n), 222, top + 27, np); np.setTextAlign(Paint.Align.LEFT);
         }
-        // 底部虚拟屏卡片
-        int y = 840;
-        U.rr(c, 22, y, 212, 134, 20, U.fill(0x0EFFFFFF));
-        U.rr(c, 22, y, 212, 134, 20, U.stroke(0x14FFFFFF, 1));
-        c.drawCircle(43, y + 25, 4, U.fill(COL_JADE));
-        c.drawText("虚拟屏", 54, y + 26, fp(13.5f, 0xFFE3EEE8, U.MED));
-        TextPaint rp = fp(11.5f, COL_DIM, U.SANS); rp.setTextAlign(Paint.Align.RIGHT);
-        int vd = vdId();
-        int[] res = vdResolution();
-        c.drawText(res[0] + "×" + res[1], 218, y + 48, rp); rp.setTextAlign(Paint.Align.LEFT);
-        U.rr(c, 38, y + 54, 89, 62, 13, U.fill(0x33000000));
-        U.rr(c, 135, y + 54, 83, 62, 13, U.fill(0x33000000));
-        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 48, y + 88, fp(23, 0xFFF2F7F4, U.BOLD));
-        c.drawText("运行任务", 48, y + 106, fp(11, COL_DIM, U.SANS));
-        c.drawText(String.valueOf(pinnedKeys.size()), 138, y + 88, fp(23, 0xFFF2F7F4, U.BOLD));
-        c.drawText("首页快捷方式", 138, y + 106, fp(11, COL_DIM, U.SANS));
+        // 左下角只保留两个数量：运行任务 / 首页快捷方式（不再显示“虚拟屏”标题与分辨率文案）
+        int y = 892;
+        U.rr(c, 22, y, 102, 82, 17, U.fill(0x12FFFFFF));
+        U.rr(c, 22, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
+        U.rr(c, 132, y, 102, 82, 17, U.fill(0x12FFFFFF));
+        U.rr(c, 132, y, 102, 82, 17, U.stroke(0x18FFFFFF, 1));
+        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 36, y + 38, fp(26, 0xFFF2F7F4, U.BOLD));
+        c.drawText("运行任务", 36, y + 62, fp(12, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(pinnedKeys.size()), 146, y + 38, fp(26, 0xFFF2F7F4, U.BOLD));
+        c.drawText("首页快捷方式", 146, y + 62, fp(12, COL_DIM, U.SANS));
     }
 
     int[] vdResolution() {
@@ -909,7 +903,15 @@ public class AppPanel extends View {
                 invalidate();
                 return true;
             }
-            if (moved || longFired) return true;
+            if (longFired) return true;
+            if (moved) {
+                // 向右往左滑（水平位移为主且超过阈值）＝返回上一级：关闭应用库覆盖层，回到投送画面。
+                float dxLeft = downX - x, dyBack = Math.abs(y - downY);
+                if (dxLeft >= 120f && dxLeft > dyBack * 1.5f) {
+                    hideOverlay();
+                }
+                return true;
+            }
             perform(downKind, downIdx);
             return true;
         }
