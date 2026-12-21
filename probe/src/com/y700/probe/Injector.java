@@ -285,7 +285,7 @@ public class Injector {
                 log("am ignored (no vd id)");
                 return;
             }
-            runAmAsync("/system/bin/am start --display " + d + " --windowingMode 1 " + rest);
+            launchOnVd(d, rest);
         } else if (cmd.equals("am0") && line.length() > 4) {
             final String rest = line.substring(4).trim();
             runAmAsync("/system/bin/am start --display 0 " + rest);
@@ -1074,6 +1074,61 @@ public class Injector {
                 log("tmove err task=" + tid + " disp=" + disp + " " + t);
             }
         }, "tmove").start();
+    }
+
+    static String launchPkgOf(String rest) {
+        String[] a = rest.trim().split("\\s+");
+        for (int i = 0; i + 1 < a.length; i++) {
+            if ("-n".equals(a[i]) || "--component".equals(a[i])) {
+                String comp = a[i + 1];
+                int slash = comp.indexOf('/');
+                if (slash > 0) return comp.substring(0, slash);
+                int brace = comp.indexOf('{');
+                if (brace >= 0) {
+                    int slash2 = comp.indexOf('/', slash + 1);
+                    if (slash2 > 0) return comp.substring(brace + 1, slash2);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 在 VD 上启动应用前，先处理“该应用已在平板普通界面打开”的竞态：
+     * 同包名任务若在 display 0，直接用 root 的 moveRootTaskToDisplay 迁到目标 VD，再执行启动。
+     * 这样保留已有任务状态，又不会被系统把普通界面的任务带到前台；已在 VD 的任务不重复搬移。
+     */
+    static void launchOnVd(final int vd, final String rest) {
+        new Thread(() -> {
+            String pkg = launchPkgOf(rest);
+            if (pkg != null && !"com.y700.probe".equals(pkg)) {
+                try {
+                    Object svc = atmService();
+                    java.lang.reflect.Method mv = findMethod(svc, "moveRootTaskToDisplay", 2);
+                    if (mv != null) {
+                        java.util.List<?> mainTasks = tasksOnDisplay(svc, 0);
+                        int moved = 0;
+                        for (Object t : mainTasks) {
+                            android.content.ComponentName cn = componentOfTask(t);
+                            if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                            int tid = taskIdOf(t);
+                            if (tid <= 0) continue;
+                            try {
+                                mv.invoke(svc, tid, vd);
+                                moved++;
+                                log("am pre-move task=" + tid + " pkg=" + pkg + " 0->" + vd);
+                            } catch (Throwable e) {
+                                log("am pre-move err task=" + tid + " " + e);
+                            }
+                        }
+                        if (moved > 0) Thread.sleep(280);
+                    }
+                } catch (Throwable t) {
+                    log("am pre-move fail " + t);
+                }
+            }
+            runAmAsync("/system/bin/am start --display " + vd + " --windowingMode 1 " + rest);
+        }, "am-launch").start();
     }
 
     static void runAmAsync(final String cmd) {        log("exec " + cmd);

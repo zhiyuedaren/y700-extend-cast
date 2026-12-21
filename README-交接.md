@@ -69,7 +69,7 @@
 | `mm x y` / `mc x y` / `ms x y delta [hdelta]` | 鼠标悬停 / 点击 / 滚动（触控板模式） |
 | `key <keycode> [meta]` | 单键（返回 4 / Home / 退格 67 / 回车 66 等） |
 | `txt <base64>` | 文本（按 `KeyCharacterMap.VIRTUAL_KEYBOARD` 转键事件，仅 ASCII/数字/符号） |
-| `am <am start 参数>` | 在 VD 上启动 Activity（自动加 `--display <vd> --windowingMode 1`；无 vd id 时忽略） |
+| `am <am start 参数>` | 在 VD 上启动 Activity（自动加 `--display <vd> --windowingMode 1`；无 vd id 时忽略）。v0.6 起先解析 `-n pkg/cls`：若同包名任务已在主屏 display 0，根权限调用 `moveRootTaskToDisplay(taskId, vd)` 将已有任务迁到目标 VD、等待280ms再 `am start`，保留任务状态且避免应用被系统拉回普通界面；已在 VD 的任务不重复搬移 |
 | `am0 <am start 参数>` | 在 display 0 上启动 |
 | `tprof <n>` / `tstat` | 触控注入画像切换 / 打印统计 |
 | `need_binder` | 让守护进程重新 `sendBroadcast` 交接 `y700vd` Binder |
