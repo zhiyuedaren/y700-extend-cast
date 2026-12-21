@@ -74,7 +74,11 @@ public class HomeView extends View {
 
     public HomeView(Context c) {
         super(c);
-        setFocusable(true);
+        // 遥控导航由 MainActivity.dispatchKeyEvent → handleRemoteKey 统一处理，不依赖 View 自身焦点。
+        // 若保留 setFocusable(true)，硬件方向键离开触摸模式后系统会给整块全屏 View 画默认焦点高亮（全屏灰白罩）。
+        setFocusable(false);
+        setFocusableInTouchMode(false);
+        setDefaultFocusHighlightEnabled(false);
     }
 
     public void setListener(Listener l) {
