@@ -631,6 +631,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     // ---------------- 预览触摸（多指 / 触控板） ----------------
     boolean coalesceMove = true;   // MOVE 合并：每个 vsync 最多注入一次，避免注入洪峰把队列压死
+    boolean pendingTap = false; // 单指按下先暂存，未超过 touchSlop 就抬手 = 合成一次干净的短点击；超过才作为拖动起点下发
+    float rawDownX, rawDownY;
+    int rawDownId = 0;
     final float[] mvX = new float[10], mvY = new float[10];
     final int[] mvId = new int[10];
     int mvN = 0, mvAction = 0, mvIdx = 0;
@@ -672,11 +675,43 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int w = previewSv.getWidth(), ht = previewSv.getHeight();
         if (w <= 0 || ht <= 0) return;
         int masked = ev.getActionMasked();
-        // 用硬件时间戳而不是"收到事件的时间"，才能量出从手指按下到注入的真实全链路延迟
-        if (masked == MotionEvent.ACTION_DOWN) touchDownTime = ev.getDownTime();
-        if (touchDownTime == 0) touchDownTime = ev.getDownTime();
         long et = ev.getEventTime();
         int n = ev.getPointerCount();
+        if (masked == MotionEvent.ACTION_DOWN && n == 1) {
+            // 真实手指点击是 DOWN→若干原地/微动 MOVE→UP；部分应用（网易爆米花）收到 MOVE 就判定不是点击。
+            // 单指按下先只在本地暂存：未超过 touchSlop 不上报 MOVE，抬手时合成一次干净的短 DOWN→UP；
+            // 一旦移动超过阈值，才补发起点 DOWN 并转入正常拖动/滚动；多指点击/双指手势首指直接放行。
+            pendingTap = true;
+            rawDownX = ev.getX(0);
+            rawDownY = ev.getY(0);
+            rawDownId = ev.getPointerId(0);
+            return;
+        }
+        if (pendingTap) {
+            if (masked == MotionEvent.ACTION_MOVE && n == 1) {
+                float sdx = Math.abs(ev.getX(0) - rawDownX), sdy = Math.abs(ev.getY(0) - rawDownY);
+                float slop = android.view.ViewConfiguration.get(getApplicationContext()).getScaledTouchSlop();
+                if (Math.max(sdx, sdy) <= slop) return;
+                long now = SystemClock.uptimeMillis();
+                touchDownTime = Math.max(ev.getDownTime(), now - 40);
+                emitSyntheticDown(rawDownX, rawDownY, rawDownId, touchDownTime, now, m, w, ht);
+                pendingTap = false;
+            } else if (masked == MotionEvent.ACTION_UP) {
+                long now = SystemClock.uptimeMillis();
+                touchDownTime = now;
+                emitSyntheticDown(rawDownX, rawDownY, rawDownId, now, now, m, w, ht);
+                et = now;
+                pendingTap = false;
+            } else {
+                // 多指：补发首指起点后按原流程转发后续事件
+                long now = SystemClock.uptimeMillis();
+                touchDownTime = ev.getDownTime();
+                emitSyntheticDown(rawDownX, rawDownY, rawDownId, touchDownTime, et, m, w, ht);
+                pendingTap = false;
+            }
+        }
+        // 用硬件时间戳而不是"收到事件的时间"，才能量出从手指按下到注入的真实全链路延迟
+        if (touchDownTime == 0) touchDownTime = ev.getDownTime();
         int idx = (masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP)
                 ? ev.getActionIndex() : 0;
 
@@ -710,6 +745,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     .append(' ').append(ev.getPointerId(i));
         }
         Bridge.send(sb.toString());
+    }
+
+    void emitSyntheticDown(float x, float y, int id, long downTime, long eventTime, Mirror m, int w, int ht) {
+        double[] p = mapPreviewToVd(x, y, w, ht, m);
+        Bridge.send(String.format(Locale.US, "mt 0 0 %d %d 1 %.1f %.1f %d", downTime, eventTime, p[0], p[1], id));
     }
 
     double[] mapPreviewToVd(float x, float y, int w, int ht, Mirror m) {
