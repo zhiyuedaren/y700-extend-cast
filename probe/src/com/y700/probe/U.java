@@ -12,6 +12,7 @@ import android.text.TextPaint;
 
 /** 绘制常量与工具（设计单位：1080×675）。 */
 final class U {
+    static final int HIT_GRID = 1, HIT_LAYERS = 2;
     // v0.4「石墨墨绿」：保留绿色识别，但由荧光黄绿改为更克制的青玉绿；绿色只做主操作/在线/选中/正常状态。
     static final int PAGE = 0xFF0A0F0E;
     static final int BOARD = 0xFF0B1210;
@@ -213,6 +214,98 @@ final class U {
         arrow.lineTo(cx + 0.7f * k, cy + 4.0f * k);
         arrow.close();
         c.drawPath(arrow, fill(color));
+    }
+
+    /** 图钉：空心描边，用于固定状态与确认弹层。 */
+    static void iconPin(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.9f * k);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        c.drawLine(cx, cy + 4.6f * k, cx, cy + 10.6f * k, p);
+        Path pin = new Path();
+        pin.moveTo(cx - 4.8f * k, cy - 9.2f * k);
+        pin.lineTo(cx + 4.8f * k, cy - 9.2f * k);
+        pin.lineTo(cx + 3.4f * k, cy - 3.4f * k);
+        pin.lineTo(cx + 6.1f * k, cy + 0.7f * k);
+        pin.lineTo(cx + 6.1f * k, cy + 3.2f * k);
+        pin.lineTo(cx - 6.1f * k, cy + 3.2f * k);
+        pin.lineTo(cx - 6.1f * k, cy + 0.7f * k);
+        pin.lineTo(cx - 3.4f * k, cy - 3.4f * k);
+        pin.close();
+        c.drawPath(pin, p);
+    }
+
+    static void iconGrid(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.8f * k);
+        float d = 7.2f * k, gap = 3.2f * k;
+        float l = cx - gap - d, t = cy - gap - d;
+        rr(c, l, t, d, d, 2.1f * k, p);
+        rr(c, l + d + gap, t, d, d, 2.1f * k, p);
+        rr(c, l, t + d + gap, d, d, 2.1f * k, p);
+        rr(c, l + d + gap, t + d + gap, d, d, 2.1f * k, p);
+    }
+
+    static void iconLayers(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.8f * k);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        Path top = new Path();
+        top.moveTo(cx, cy - 8.8f * k);
+        top.lineTo(cx + 9f * k, cy - 3.9f * k);
+        top.lineTo(cx, cy + 1f * k);
+        top.lineTo(cx - 9f * k, cy - 3.9f * k);
+        top.close();
+        c.drawPath(top, p);
+        Path l2 = new Path();
+        l2.moveTo(cx - 8.7f * k, cy + 0.2f * k); l2.lineTo(cx, cy + 4.8f * k); l2.lineTo(cx + 8.7f * k, cy + 0.2f * k);
+        c.drawPath(l2, p);
+        Path l3 = new Path();
+        l3.moveTo(cx - 8.7f * k, cy + 4.2f * k); l3.lineTo(cx, cy + 8.8f * k); l3.lineTo(cx + 8.7f * k, cy + 4.2f * k);
+        c.drawPath(l3, p);
+    }
+
+    static void iconSearch(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 2f * k);
+        c.drawCircle(cx - 1.2f * k, cy - 1.2f * k, 6.8f * k, p);
+        c.drawLine(cx + 4.0f * k, cy + 4.0f * k, cx + 8.2f * k, cy + 8.2f * k, p);
+    }
+
+    static void iconClose(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 2.1f * k);
+        c.drawLine(cx - 5.5f * k, cy - 5.5f * k, cx + 5.5f * k, cy + 5.5f * k, p);
+        c.drawLine(cx + 5.5f * k, cy - 5.5f * k, cx - 5.5f * k, cy + 5.5f * k, p);
+    }
+
+    static void iconArrowUpRight(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.9f * k);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        c.drawLine(cx - 5f * k, cy + 5f * k, cx + 5f * k, cy - 5f * k, p);
+        Path a = new Path();
+        a.moveTo(cx - 3.8f * k, cy - 5f * k); a.lineTo(cx + 5f * k, cy - 5f * k); a.lineTo(cx + 5f * k, cy + 3.8f * k);
+        c.drawPath(a, p);
+    }
+
+    static void iconEdit(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.8f * k);
+        c.drawLine(cx - 8f * k, cy - 5f * k, cx + 1f * k, cy - 5f * k, p);
+        c.drawLine(cx + 4.2f * k, cy - 5f * k, cx + 8f * k, cy - 5f * k, p);
+        c.drawCircle(cx + 2.6f * k, cy - 5f * k, 2f * k, p);
+        c.drawLine(cx - 8f * k, cy + 5f * k, cx - 4.2f * k, cy + 5f * k, p);
+        c.drawLine(cx - 1f * k, cy + 5f * k, cx + 8f * k, cy + 5f * k, p);
+        c.drawCircle(cx - 2.6f * k, cy + 5f * k, 2f * k, p);
+    }
+
+    static void iconInfo(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 1.8f * k);
+        c.drawCircle(cx, cy, 9f * k, p);
+        c.drawLine(cx, cy - 1f * k, cx, cy + 4.2f * k, p);
+        c.drawCircle(cx, cy - 4.4f * k, 0.8f * k, fill(color));
     }
 
     static void iconMonitor(Canvas c, float cx, float cy, float s, int color) {

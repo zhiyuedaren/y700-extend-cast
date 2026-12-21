@@ -2,603 +2,1008 @@ package com.y700.probe;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
+import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
-/** 应用面板 / 最近任务（覆盖在投送画面上的全屏面板）。 */
+/**
+ * v0.6「应用与任务中心」平板覆盖层（1600×1002 虚拟画布）。
+ *  - 应用库：真实已安装启动器应用按用途自动归类；每张卡片右上角可见图钉，即点固定/取消 + 底部撤销条。
+ *  - 运行中：从守护进程 files/tasks.txt 读取虚拟屏真实任务（按应用合并窗口），可切回前台、二次确认后关闭单个应用、全部关闭。
+ *  - 长按任务卡片是高级入口：二次确认后 force-stop（仅卡死兜底）。
+ */
 public class AppPanel extends View {
     public static class AppItem {
         public String label, pkg, cls;
+        public int cat;
         public Drawable icon;
         public String key() { return pkg + "/" + cls; }
+    }
+
+    public static class TaskGroup {
+        public String pkg, cls, label;
+        public Drawable icon;
+        public int count;
     }
 
     public interface Listener {
         void onLaunch(AppItem item);
         void onClose();
-        void onPinChanged(String label, boolean pinned);
+        int getVdId();
     }
 
+    static final int W = 1600, H = 1002, SIDE_W = 256;
+    static final int COL_BG1 = 0xFF0D1814, COL_BG2 = 0xFF080E0C;
+    static final int COL_TEXT = 0xFFF1F5F2, COL_SOFT = 0xFFDDE9E3, COL_DIM = 0xFF93A89F, COL_FAINT = 0xFF63786F;
+    static final int COL_JADE = 0xFF4ADEA8, COL_JADE_SOFT = 0xFF7BEBC2, COL_INK = 0xFF052017;
+    static final int COL_CORAL = 0xFFFF7A76, COL_CORAL_TEXT = 0xFFFFADA7, COL_AMBER = 0xFFF2B866, COL_BLUE = 0xFF7DB7E8;
+    static final String[] CAT_NAMES = {"影音", "游戏", "社交", "办公", "工具", "系统"};
+    static final String[] CAT_GLYPHS = {"影", "游", "社", "办", "工", "系"};
+    static final int[] CAT_GLYPH_FG = {0xFFFFB39A, 0xFFF2C578, 0xFF7BEBC2, 0xFF9ACBF2, 0xFFCAB6F0, 0xFFA9B9B2};
+    static final int[] CAT_GLYPH_BG = {0x26FF7A76, 0x24F2B866, 0x214ADEA8, 0x247DB7E8, 0x24B194EB, 0x12FFFFFF};
+
     Listener listener;
-    int tab = 0; // 0 全部应用, 1 最近任务
-    float scrollY = 0;      // 网格滚动偏移（设计坐标）
-    float gridTop, gridH, ch, cw, gridLeft, contentH, maxScroll;
-    static final int COLS = 5, ROWS = 3, PER_PAGE = COLS * ROWS;
+    Handler h = new Handler(Looper.getMainLooper());
+    float s = 1f, offX = 0f, offY = 0f;
+    int tab = 0;                 // 0 应用库, 1 运行中
+    int category = -1;           // -1 全部, 0..5
+    float scrollLib = 0f, scrollTasks = 0f, maxLib = 0f, maxTasks = 0f;
+
     final List<AppItem> all = new ArrayList<>();
-    final List<AppItem> shown = new ArrayList<>();
-    final List<AppItem> recentsCache = new ArrayList<>();
-    boolean recentsLoaded = false;
-    boolean loaded = false;
-    float s = 1f, offX = 0, offY = 0;
-    final RectF panel = new RectF(60, 32, 1020, 643);
-    final RectF rTab0 = new RectF(), rTab1 = new RectF(), rClose = new RectF(),
-            rPrev = new RectF(), rNext = new RectF();
-    final List<RectF> itemRects = new ArrayList<>();
-    final Handler h = new Handler(Looper.getMainLooper());
-    static final float SLOP = 26f;
-    static final int ACT_CLOSE = 1, ACT_TAB0 = 2, ACT_TAB1 = 3,
-            ACT_PREV = 4, ACT_NEXT = 5, ACT_ITEM = 6;
-    int pending = 0, pendingIdx = -1;
-    float downX, downY, startScroll;
-    boolean moved, longPressed, inGrid;
-    // 无缝滚动：采样手指速度（设计坐标/秒），抬手后惯性减速，不再跳回整页
-    final float[] vyHist = new float[8];
-    final long[] vtHist = new long[8];
-    int vn = 0;
-    float flingVel = 0;
-    long flingLastT = 0;
-    // 固定状态缓存：滚动时每帧每应用解析 SharedPreferences 是卡顿来源之一
+    volatile boolean loaded = false, loading = false;
     final HashSet<String> pinnedKeys = new HashSet<>();
+    final List<TaskGroup> tasks = new ArrayList<>();
+    boolean tasksValid = false;
+    int tasksVd = -1;
+    long tasksStamp = 0;
+
+    // 命中区域（每帧重建，均在设计坐标）
+    static class CardHit { RectF card = new RectF(), pin = new RectF(); AppItem item; }
+    static class TaskHit { RectF card = new RectF(), open = new RectF(), stop = new RectF(); TaskGroup group; }
+    final List<CardHit> cardHits = new ArrayList<>();
+    final List<TaskHit> taskHits = new ArrayList<>();
+    final RectF rNavLib = new RectF(22, 106, 234, 162), rNavRun = new RectF(22, 170, 234, 226);
+    final RectF rClose = new RectF(204, 34, 236, 68);
+    final RectF[] rCats = new RectF[6];
+    final RectF rAllClose = new RectF(1438, 35, 1560, 81);
+    RectF rDialogCancel = new RectF(), rDialogConfirm = new RectF(), rSnackAction = new RectF();
+    float snackW = 0f, dialogTop = 0f, dialogH = 0f;
+
+    // 对话框：0 无，1 关闭单个任务，2 强制停止，3 全部关闭
+    int dialogType = 0;
+    TaskGroup dialogGroup;
+    // 撤销条：固定/取消固定后 6 秒内可撤销
+    String snackMsg = "";
+    String snackAction = "";
+    AppItem snackItem;
+    boolean snackUndoPinned = false;
+    long snackUntil = 0L;
+
+    // 触摸
+    static final float SLOP = 18f;
+    float downX, downY, downScroll;
+    long downT;
+    boolean moved, longFired, downInSnack;
+    int downKind, downIdx;
+    static final int HIT_NONE = 0, HIT_APP = 1, HIT_PIN = 2, HIT_NAV_LIB = 3, HIT_NAV_RUN = 4, HIT_CAT = 5,
+            HIT_TASK_OPEN = 6, HIT_TASK_STOP = 7, HIT_TASK_CARD = 8, HIT_ALLCLOSE = 9, HIT_SNACK = 10, HIT_CLOSE = 11;
+    static final int DIALOG_NONE = 0, DIALOG_CANCEL = 1, DIALOG_CONFIRM = 2;
+    int downDialog = DIALOG_NONE;
 
     public AppPanel(Context c) {
         super(c);
         setBackground(null);
+        for (int i = 0; i < rCats.length; i++) rCats[i] = new RectF(22, 281 + i * 48, 234, 325 + i * 48);
     }
 
-    public void setListener(Listener l) {
-        listener = l;
+    public void setListener(Listener l) { listener = l; }
+
+    public void prepare() {
+        loadAppsAsync();
+        requestTasks();
     }
 
-    public void open(int tab) {
-        this.tab = tab;
-        this.scrollY = 0;
-        stopFling();
+    public void open(int which) {
+        this.tab = which == 1 ? 1 : 0;
+        this.dialogType = 0;
+        this.snackUntil = 0;
+        moved = false; longFired = false; downInSnack = false;
         refreshPinned();
         setVisibility(VISIBLE);
-        if (!loaded) loadAsync();
-        else refreshShown();
+        if (!loaded) loadAppsAsync();
+        if (tab == 1) {
+            tasksValid = false;
+            requestTasks();
+            h.removeCallbacks(taskPoll);
+            h.postDelayed(taskPoll, 380);
+        } else h.removeCallbacks(taskPoll);
         invalidate();
     }
 
-    /** 投送开始时就后台预热应用列表，第一次点"应用"不用等图标加载。 */
-    public void prepare() {
-        if (!loaded) loadAsync();
-        if (!recentsLoaded) loadRecentsAsync();
+    void hideOverlay() {
+        h.removeCallbacks(taskPoll);
+        setVisibility(GONE);
+        if (listener != null) listener.onClose();
     }
 
-    /** 最近任务图标加载很慢（每个 getActivityIcon 都要解码），放到后台预热。 */
-    void loadRecentsAsync() {
-        final Context ctx = getContext().getApplicationContext();
-        new Thread(() -> {
-            List<AppItem> list = new ArrayList<>();
-            final List<Recents.Item> all = Recents.list(ctx);
-            final List<Recents.Item> kept = new ArrayList<>();
-            try {
-                PackageManager pm = ctx.getPackageManager();
-                for (Recents.Item r : all) {
-                    if (!isInstalled(pm, r.pkg)) continue;   // 已卸载的应用不再显示
-                    AppItem a = new AppItem();
-                    a.pkg = r.pkg;
-                    a.cls = r.cls;
-                    a.label = r.label;
-                    try {
-                        a.icon = pm.getActivityIcon(new android.content.ComponentName(r.pkg, r.cls));
-                    } catch (Throwable t) {
-                        a.icon = null;
-                    }
-                    list.add(a);
-                    kept.add(r);
+    void refreshPinned() {
+        pinnedKeys.clear();
+        for (DeskPins.Item it : DeskPins.list(getContext())) pinnedKeys.add(it.pkg + "/" + it.cls);
+    }
+
+    boolean isPinned(AppItem it) { return pinnedKeys.contains(it.key()); }
+    boolean isTaskPinned(TaskGroup g) {
+        String p = g.pkg + "/";
+        for (String k : pinnedKeys) if (k.startsWith(p)) return true;
+        return false;
+    }
+
+    int vdId() { return listener == null ? -1 : listener.getVdId(); }
+
+    void requestTasks() {
+        int vd = vdId();
+        if (vd > 0) Bridge.send("vd_tasks " + vd);
+    }
+
+    final Runnable taskPoll = new Runnable() {
+        @Override public void run() {
+            if (getVisibility() != VISIBLE || tab != 1) return;
+            readTasksFile();
+            requestTasks();
+            invalidate();
+            h.postDelayed(this, 900);
+        }
+    };
+
+    void readTasksFile() {
+        int vd = vdId();
+        if (vd <= 0) return;
+        File f = new File(getContext().getFilesDir(), "tasks.txt");
+        if (!f.exists()) return;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"))) {
+            String head = br.readLine();
+            if (head == null) return;
+            String[] hp = head.split("\\s+");
+            if (hp.length < 3 || !"ok".equals(hp[0])) return;
+            long stamp = Long.parseLong(hp[1]);
+            int fileVd = Integer.parseInt(hp[2]);
+            if (fileVd != vd || stamp < tasksStamp) return;
+            Map<String, TaskGroup> map = new LinkedHashMap<>();
+            String line;
+            boolean end = false;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("end ")) { end = true; break; }
+                String[] p = line.split("\\s+");
+                if (p.length < 4 || !"task".equals(p[0])) continue;
+                String pkg = p[2], cls = p[3];
+                if ("com.y700.probe".equals(pkg)) continue;
+                TaskGroup g = map.get(pkg);
+                if (g == null) {
+                    g = new TaskGroup();
+                    g.pkg = pkg; g.cls = cls; g.count = 0;
+                    resolveTaskApp(g);
+                    map.put(pkg, g);
                 }
-            } catch (Throwable ignored) {
+                g.count++;
             }
-            h.post(() -> {
-                if (kept.size() != all.size()) Recents.save(ctx, kept);   // 清掉已卸载条目，避免越积越多
-                recentsCache.clear();
-                recentsCache.addAll(list);
-                recentsLoaded = true;
-                if (tab == 1) {
-                    refreshShown();
-                    invalidate();
-                }
-            });
-        }, "load-recents").start();
-    }
-
-    static boolean isInstalled(PackageManager pm, String pkg) {
-        try {
-            pm.getPackageInfo(pkg, 0);
-            return true;
-        } catch (Throwable t) {
-            return false;
+            if (!end) return;
+            tasksStamp = stamp;
+            tasksVd = fileVd;
+            tasks.clear();
+            tasks.addAll(map.values());
+            tasksValid = true;
+        } catch (Throwable ignored) {
         }
     }
 
-    void loadAsync() {
+    void resolveTaskApp(TaskGroup g) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(g.pkg, 0);
+            g.label = String.valueOf(pm.getApplicationLabel(ai));
+            try { g.icon = pm.getActivityIcon(new android.content.ComponentName(g.pkg, g.cls)); }
+            catch (Throwable t) { g.icon = pm.getApplicationIcon(ai); }
+        } catch (Throwable t) {
+            g.label = g.pkg; g.icon = null;
+        }
+    }
+
+    // ---------------- 真实应用列表与自动归类 ----------------
+    void loadAppsAsync() {
+        if (loaded || loading) return;
+        loading = true;
         final Context ctx = getContext().getApplicationContext();
         new Thread(() -> {
-            List<AppItem> list = new ArrayList<>();
+            final List<AppItem> list = new ArrayList<>();
             try {
                 PackageManager pm = ctx.getPackageManager();
-                Intent it = new Intent(Intent.ACTION_MAIN, null);
+                Intent it = new Intent(Intent.ACTION_MAIN);
                 it.addCategory(Intent.CATEGORY_LAUNCHER);
                 List<ResolveInfo> ris = pm.queryIntentActivities(it, 0);
+                HashSet<String> seen = new HashSet<>();
                 for (ResolveInfo ri : ris) {
-                    try {
-                        String pkg = ri.activityInfo.packageName;
-                        if (pkg.equals(ctx.getPackageName())) continue;
-                        AppItem a = new AppItem();
-                        a.pkg = pkg;
-                        a.cls = ri.activityInfo.name;
-                        a.label = String.valueOf(ri.loadLabel(pm));
-                        a.icon = ri.loadIcon(pm);
-                        list.add(a);
-                    } catch (Throwable ignored) {
+                    if (ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    String cls = ri.activityInfo.name;
+                    if ("com.y700.probe".equals(pkg) || (pkg + "/" + cls).equals("com.android.settings/.FallbackHome")) continue;
+                    if (!seen.add(pkg + "/" + cls)) continue;
+                    AppItem a = new AppItem();
+                    a.pkg = pkg; a.cls = cls;
+                    try { a.label = String.valueOf(ri.loadLabel(pm)); } catch (Throwable t) { a.label = pkg; }
+                    if (a.label.trim().isEmpty()) a.label = pkg;
+                    try { a.icon = ri.loadIcon(pm); } catch (Throwable t) { a.icon = null; }
+                    ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                    a.cat = classify(a, ai);
+                    list.add(a);
+                }
+                final Collator col = Collator.getInstance(Locale.CHINA);
+                Collections.sort(list, new Comparator<AppItem>() {
+                    @Override public int compare(AppItem a, AppItem b) {
+                        if (a.cat != b.cat) return a.cat - b.cat;
+                        return col.compare(a.label, b.label);
                     }
-                }
-            } catch (Throwable ignored) {
+                });
+            } catch (Throwable t) {
+                android.util.Log.e("Y700Panel", "load apps err " + t);
             }
-            Collections.sort(list, new Comparator<AppItem>() {
-                @Override
-                public int compare(AppItem a, AppItem b) {
-                    return a.label.compareToIgnoreCase(b.label);
-                }
-            });
             h.post(() -> {
-                all.clear();
-                all.addAll(list);
-                loaded = true;
-                refreshShown();
-                invalidate();
+                all.clear(); all.addAll(list); loaded = true; loading = false;
+                if (getVisibility() == VISIBLE) invalidate();
+                android.util.Log.i("Y700Panel", "apps=" + all.size() + " tasks=" + tasks.size());
             });
-        }, "load-apps").start();
+        }, "apps-load").start();
     }
 
-    void refreshShown() {
-        shown.clear();
-        if (tab == 0) {
-            shown.addAll(all);
-        } else if (recentsLoaded) {
-            shown.addAll(recentsCache);
-        } else {
-            Context ctx = getContext();
-            PackageManager pm = ctx.getPackageManager();
-            for (Recents.Item r : Recents.list(ctx)) {
-                if (!isInstalled(pm, r.pkg)) continue;   // 已卸载的应用不再显示
-                AppItem a = new AppItem();
-                a.pkg = r.pkg;
-                a.cls = r.cls;
-                a.label = r.label;
-                try {
-                    a.icon = pm.getActivityIcon(new android.content.ComponentName(r.pkg, r.cls));
-                } catch (Throwable t) {
-                    a.icon = null;
-                }
-                shown.add(a);
-            }
+    int classify(AppItem a, ApplicationInfo ai) {
+        String p = (a.pkg + " " + a.label).toLowerCase(Locale.ROOT);
+        if (ai != null && ai.category == ApplicationInfo.CATEGORY_GAME) return 1;
+        if (containsAny(p, "王者", "和平精英", "原神", "崩坏", "星穹", "金铲铲", "蛋仔", "王者荣耀", "游戏", "game", "tmgp", "sgame", "mihoyo", "hoyoverse", "activision", "supercell", "riot", "starrail", "yuanshen", "genshin", "honor of kings", "和平营地")) return 1;
+        if (containsAny(p, "视频", "影视", "播放器", "音乐", "影音", "video", "bilibili", "bili", "qqlive", "iqiyi", "youku", "mgtv", "douyin", "kuaishou", " aweme", "youtube", "netflix", "spotify", "music", "kugou", "kuwo", "neteasemusic", "cloudmusic", "mike", "mango", "tv.danmaku", "cctv", "央视频", "西瓜", "好看")) return 0;
+        if (containsAny(p, "微信", "wechat", "weixin", "qq", "tim", "微博", "weibo", "小红书", "xingin", "rednote", "知乎", "zhihu", "贴吧", "tieba", "豆瓣", "douban", "telegram", "whatsapp", "facebook", "instagram", "twitter", "threads", "钉钉", "dingtalk", "飞书", "feishu", "lark")) {
+            if (containsAny(p, "钉钉", "dingtalk", "飞书", "feishu", "lark")) return 3;
+            return 2;
         }
-        int pages = pages();
-        if (pages > 0 && scrollY > maxScroll) scrollY = maxScroll;
+        if (containsAny(p, "wps", "office", "word", "excel", "powerpoint", "文档", "docs", "tencent.doc", "金山", "onenote", "notion", "印象笔记", "evernote", "邮件", "email", "mail", "日历", "calendar", "笔记", "notes", "pdf", "扫描", "全能扫描", "caiji", "便签", "记事")) return 3;
+        if (containsAny(p, "设置", "settings", "系统更新", "文件管理", "文件", "file", "桌面", "launcher", "systemui", "电话", "拨号", "dialer", "联系人", "contacts", "短信", "messaging", "相机", "camera", "相册", "gallery", "时钟", "clock", "计算器", "calculator", "录屏", "屏幕录制", "下载", "download")) {
+            boolean sys = ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (!containsAny(p, "wps", "office", "pad", "便签", "笔记")) return sys ? 5 : 4;
+        }
+        if (ai != null && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) return 5;
+        return 4;
     }
 
-    int pages() {
-        return Math.max(1, (shown.size() + COLS - 1) / COLS);
+    static boolean containsAny(String s, String... keys) {
+        for (String k : keys) if (s.contains(k)) return true;
+        return false;
     }
 
+    static int countCat(List<AppItem> list, int cat) {
+        int n = 0; for (AppItem a : list) if (a.cat == cat) n++; return n;
+    }
+
+    // ---------------- 绘制入口 ----------------
     void fit() {
         int w = getWidth(), hh = getHeight();
         if (w <= 0 || hh <= 0) return;
-        s = Math.min(w / 1080f, hh / 675f);
-        offX = (w - 1080f * s) / 2f;
-        offY = (hh - 675f * s) / 2f;
+        s = Math.min(w / (float) W, hh / (float) H);
+        offX = (w - W * s) / 2f; offY = (hh - H * s) / 2f;
     }
 
-    @Override
-    protected void onSizeChanged(int w, int hh, int oldw, int oldh) {
-        super.onSizeChanged(w, hh, oldw, oldh);
+    @Override protected void onSizeChanged(int w, int hh, int oldw, int oldh) { super.onSizeChanged(w, hh, oldw, oldh); fit(); }
+
+    @Override protected void onDraw(Canvas c) {
         fit();
+        c.save(); c.translate(offX, offY); c.scale(s, s);
+        drawBackground(c);
+        drawSidebar(c);
+        if (tab == 0) drawLibrary(c); else drawTasks(c);
+        if (dialogType == 0) drawSnack(c); else drawDialog(c);
+        c.restore();
     }
 
-    @Override
-    protected void onDraw(Canvas canvas) {
-        fit();
-        canvas.save();
-        canvas.translate(offX, offY);
-        canvas.scale(s, s);
+    void drawBackground(Canvas c) {
+        Paint bg = U.fill(0xFFFFFFFF);
+        bg.setShader(new LinearGradient(0, 0, W, H, new int[]{COL_BG1, COL_BG2}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, W, H, bg);
+        Paint g1 = U.fill(0xFFFFFFFF);
+        g1.setShader(new RadialGradient(70, 0, 690, new int[]{0x224ADEA8, 0x004ADEA8}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, W, H, g1);
+        Paint g2 = U.fill(0xFFFFFFFF);
+        g2.setShader(new RadialGradient(1560, 1002, 650, new int[]{0x167DB7E8, 0x007DB7E8}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, W, H, g2);
+    }
 
-        canvas.drawRect(0, 0, 1080, 675, U.fill(0xB8050B09));
-        U.card(canvas, panel.left, panel.top, panel.width(), panel.height(), 22, 0xFF1A2622, 0xFF111A17);
-        U.rr(canvas, panel.left, panel.top, panel.width(), panel.height(), 22, U.stroke(U.LINE2, 1.2f));
+    void drawSidebar(Canvas c) {
+        boolean run = tab == 1;
+        c.drawRect(0, 0, SIDE_W, H, U.fill(0xB3070D0B));
+        c.drawRect(SIDE_W - 1, 0, SIDE_W, H, U.fill(0x12FFFFFF));
+        // 品牌
+        U.rr(c, 22, 30, 42, 42, 13, U.fill(0xFF42D8A1));
+        drawCast(c, 43, 51, 24, COL_INK);
+        c.drawText("应用与任务", 76, 50, U.text(18, 0xFFF4F8F5, U.BOLD));
+        c.drawText("Y700 扩展投送", 76, 68, U.text(11, COL_DIM, U.SANS));
+        U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.fill(0x0FFFFFFF));
+        U.rr(c, rClose.left, rClose.top, rClose.width(), rClose.height(), 12, U.stroke(0x1AFFFFFF, 1));
+        U.iconClose(c, rClose.centerX(), rClose.centerY(), 17, 0xFFB9CBC2);
+        // 主入口
+        drawNav(c, rNavLib, "应用库", !run, U.HIT_GRID);
+        drawNav(c, rNavRun, "运行中", run, U.HIT_LAYERS);
+        if (!run) {
+            String cnt = String.valueOf(tasksValid ? tasks.size() : 0);
+            // 运行中数量徽标
+            U.rr(c, 190, 186, 30, 24, 9, U.fill(0x13FFFFFF));
+            TextPaint cp = U.text(12.5f, 0xFFB9CBC2, U.BOLD); cp.setTextAlign(Paint.Align.CENTER);
+            c.drawText(cnt, 205, 203, cp); cp.setTextAlign(Paint.Align.LEFT);
+        }
+        c.drawText("应用分类", 34, 271, U.text(11.5f, COL_FAINT, U.BOLD));
+        // 分类行
+        for (int i = -1; i < CAT_NAMES.length; i++) {
+            RectF r = i < 0 ? rCats[0] : rCats[i];
+            float top = i < 0 ? 281 : rCats[i].top;
+            boolean active = !run && category == i;
+            if (active) { U.rr(c, 22, top, 212, 44, 13, U.fill(0x14FFFFFF)); U.rr(c, 22, top, 212, 44, 13, U.stroke(0x14FFFFFF, 1)); }
+            String name = i < 0 ? "全部" : CAT_NAMES[i];
+            String glyph = i < 0 ? "全" : CAT_GLYPHS[i];
+            int fg = i < 0 ? 0xFFB6C8BF : CAT_GLYPH_FG[i];
+            int bg = i < 0 ? 0x1EFFFFFF : CAT_GLYPH_BG[i];
+            if (active && i >= 0) { /* keep category colour */ }
+            U.rr(c, 34, top + 9, 26, 26, 8, U.fill(bg));
+            TextPaint gp = U.text(12, fg, U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
+            c.drawText(glyph, 47, top + 27, gp); gp.setTextAlign(Paint.Align.LEFT);
+            c.drawText(name, 71, top + 28, U.text(14.5f, active ? 0xFFF0F6F3 : 0xFFAABBB2, active ? U.MED : U.SANS));
+            int n = i < 0 ? all.size() : countCat(all, i);
+            TextPaint np = U.text(12.5f, active ? 0xFFB5C8BF : COL_FAINT, U.SANS); np.setTextAlign(Paint.Align.RIGHT);
+            c.drawText(String.valueOf(n), 222, top + 27, np); np.setTextAlign(Paint.Align.LEFT);
+        }
+        // 底部虚拟屏卡片
+        int y = 840;
+        U.rr(c, 22, y, 212, 134, 20, U.fill(0x0EFFFFFF));
+        U.rr(c, 22, y, 212, 134, 20, U.stroke(0x14FFFFFF, 1));
+        c.drawCircle(43, y + 25, 4, U.fill(COL_JADE));
+        c.drawText("虚拟屏", 54, y + 30, U.text(13.5f, 0xFFE3EEE8, U.MED));
+        TextPaint rp = U.text(11.5f, COL_DIM, U.SANS); rp.setTextAlign(Paint.Align.RIGHT);
+        int vd = vdId();
+        int[] res = vdResolution();
+        c.drawText(res[0] + "×" + res[1], 218, y + 30, rp); rp.setTextAlign(Paint.Align.LEFT);
+        U.rr(c, 38, y + 54, 89, 62, 13, U.fill(0x33000000));
+        U.rr(c, 135, y + 54, 83, 62, 13, U.fill(0x33000000));
+        c.drawText(String.valueOf(tasksValid ? tasks.size() : 0), 48, y + 88, U.text(23, 0xFFF2F7F4, U.BOLD));
+        c.drawText("运行任务", 48, y + 106, U.text(11, COL_DIM, U.SANS));
+        c.drawText(String.valueOf(pinnedKeys.size()), 145, y + 88, U.text(23, 0xFFF2F7F4, U.BOLD));
+        c.drawText("首页快捷方式", 145, y + 106, U.text(11, COL_DIM, U.SANS));
+    }
 
-        // 标题 + tabs
-        canvas.drawText("应用", panel.left + 28, panel.top + 44, U.text(21f, U.TEXT, U.BOLD));
-        rTab0.set(panel.left + 110, panel.top + 20, panel.left + 230, panel.top + 54);
-        rTab1.set(panel.left + 240, panel.top + 20, panel.left + 360, panel.top + 54);
-        drawTab(canvas, rTab0, "全部应用", tab == 0);
-        drawTab(canvas, rTab1, "最近任务", tab == 1);
+    int[] vdResolution() {
+        int w = 3840, hh = 2160;
+        Context app = getContext().getApplicationContext();
+        int idx = app.getSharedPreferences("y700", Context.MODE_PRIVATE).getInt("res", 2);
+        if (idx == 0) { w = 2560; hh = 1440; } else if (idx == 1) { w = 1920; hh = 1080; }
+        return new int[]{w, hh};
+    }
 
-        // 关闭按钮
-        rClose.set(panel.right - 66, panel.top + 14, panel.right - 18, panel.top + 62);
-        U.rr(canvas, rClose.left, rClose.top, rClose.width(), rClose.height(), 14, U.fill(0x14FFFFFF));
-        U.rr(canvas, rClose.left, rClose.top, rClose.width(), rClose.height(), 14, U.stroke(U.LINE2, 1f));
-        Paint xp = U.stroke(0xFFD2DED8, 2f);
-        xp.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawLine(rClose.centerX() - 7, rClose.centerY() - 7, rClose.centerX() + 7, rClose.centerY() + 7, xp);
-        canvas.drawLine(rClose.centerX() + 7, rClose.centerY() - 7, rClose.centerX() - 7, rClose.centerY() + 7, xp);
+    void drawCast(Canvas c, float cx, float cy, float size, int color) {
+        float k = size / 24f;
+        Paint p = U.stroke(color, 1.9f * k);
+        U.rr(c, cx - 9.2f * k, cy - 7.4f * k, 18.4f * k, 14.2f * k, 3.2f * k, p);
+        android.graphics.Path tri = new android.graphics.Path();
+        tri.moveTo(cx - 2.2f * k, cy - 2.4f * k); tri.lineTo(cx + 2.4f * k, cy + 0.3f * k); tri.lineTo(cx - 2.2f * k, cy + 3.2f * k); tri.close();
+        c.drawPath(tri, U.fill(color));
+    }
 
-        canvas.drawLine(panel.left + 28, panel.top + 76, panel.right - 28, panel.top + 76, U.stroke(0x14FFFFFF, 1f));
+    void drawNav(Canvas c, RectF r, String label, boolean active, int icon) {
+        if (active) {
+            Paint p = U.fill(0xFFFFFFFF);
+            p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, new int[]{0x2B4ADEA8, 0x134ADEA8}, null, Shader.TileMode.CLAMP));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 17, p);
+            U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.stroke(0x4D4ADEA8, 1));
+        }
+        float cy = r.centerY();
+        if (icon == U.HIT_GRID) U.iconGrid(c, r.left + 25, cy, 23, active ? COL_JADE : 0xFF8EA39A);
+        else U.iconLayers(c, r.left + 25, cy, 23, active ? COL_JADE : 0xFF8EA39A);
+        c.drawText(label, r.left + 48, cy + 5, U.text(15.5f, active ? COL_JADE_SOFT : 0xFFA5B8AF, active ? U.MED : U.SANS));
+    }
 
-        // 网格（可上下滑动）
-        itemRects.clear();
+    // ---------------- 应用库 ----------------
+    void drawLibrary(Canvas c) {
+        c.drawText("应用库", 296, 66, U.text(35, 0xFFF4F8F5, U.BOLD));
+        c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, U.text(14, COL_DIM, U.SANS));
+        // 已固定概览条
+        U.rr(c, 296, 122, 1264, 68, 20, U.fill(0x1A4ADEA8));
+        U.rr(c, 296, 122, 1264, 68, 20, U.stroke(0x304ADEA8, 1));
+        U.iconPin(c, 321, 156, 18, COL_JADE_SOFT);
+        c.drawText("已固定到首页", 338, 161, U.text(14, COL_JADE_SOFT, U.MED));
+        TextPaint np = U.text(12, 0xFF8FAEA1, U.SANS);
+        c.drawText(pinnedKeys.size() + " / 12", 338 + U.text(14, COL_JADE_SOFT, U.MED).measureText("已固定到首页") + 8, 160, np);
+        float sx = 480;
+        for (DeskPins.Item pi : DeskPins.list(getContext())) {
+            if (sx > 1180) break;
+            String lbl = pi.label == null ? pi.pkg : pi.label;
+            TextPaint lp = U.text(13, COL_SOFT, U.SANS);
+            float w = 7 + 28 + 8 + lp.measureText(lbl) + 12;
+            if (sx + w > 1260) break;
+            U.rr(c, sx, 136, w, 40, 13, U.fill(0x7A07110D));
+            U.rr(c, sx, 136, w, 40, 13, U.stroke(0x12FFFFFF, 1));
+            AppItem find = null;
+            for (AppItem a : all) if (pi.pkg.equals(a.pkg) && pi.cls.equals(a.cls)) { find = a; break; }
+            drawIcon(c, find == null ? null : find.icon, sx + 21, 156, 28, lbl);
+            c.drawText(lbl, sx + 42, 161, lp);
+            sx += w + 9;
+        }
+        TextPaint tip = U.text(12.5f, 0xFF829A90, U.SANS); tip.setTextAlign(Paint.Align.RIGHT);
+        c.drawText("亮起的图钉 = 已固定 · 点按即可取消", 1540, 160, tip); tip.setTextAlign(Paint.Align.LEFT);
+
+        cardHits.clear();
         if (!loaded) {
-            canvas.drawText("正在加载应用…", panel.centerX(), panel.centerY(), U.text(15f, U.DIM, U.SANS));
-            canvas.restore();
+            TextPaint p = U.text(17, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
+            c.drawText("正在加载应用…", 928, 480, p); p.setTextAlign(Paint.Align.LEFT);
             return;
         }
-        if (shown.isEmpty()) {
-            String msg = tab == 1 ? "暂无最近任务" : "没有可启动的应用";
-            cameraCenter(canvas, msg, panel.centerX(), panel.centerY(), 15f, U.DIM);
-            canvas.restore();
-            return;
+        // 计算内容总高与最大滚动
+        float bottom = 210;
+        for (int cat = 0; cat < 6; cat++) {
+            if (category >= 0 && category != cat) continue;
+            int n = countCat(all, cat);
+            if (n == 0) continue;
+            int rows = (n + 5) / 6;
+            bottom += 33 + rows * 128 + (rows - 1) * 16 + 20;
         }
-        gridLeft = panel.left + 28;
-        gridTop = panel.top + 96;
-        float gridW = panel.width() - 56;
-        gridH = panel.height() - 96 - 70;
-        cw = gridW / COLS;
-        ch = gridH / ROWS;
-        int rows = (shown.size() + COLS - 1) / COLS;
-        contentH = rows * ch;
-        maxScroll = Math.max(0, contentH - gridH);
-        if (scrollY > maxScroll) scrollY = maxScroll;
-        if (scrollY < 0) scrollY = 0;
-
-        canvas.save();
-        canvas.clipRect(gridLeft, gridTop, gridLeft + gridW, gridTop + gridH);
-        canvas.translate(0, -scrollY);
-        for (int i = 0; i < shown.size(); i++) {
-            AppItem a = shown.get(i);
-            int col = i % COLS, row = i / COLS;
-            float cx = gridLeft + col * cw + cw / 2f;
-            float cy = gridTop + row * ch + ch * 0.38f;
-            RectF ir = new RectF(cx - cw * 0.42f, gridTop + row * ch + 8,
-                    cx + cw * 0.42f, gridTop + (row + 1) * ch - 8);
-            itemRects.add(ir);
-            float iconSz = Math.min(60, ch * 0.42f);
-            if (a.icon != null) {
-                try {
-                    Drawable d = a.icon;
-                    d.setBounds((int) (cx - iconSz / 2f), (int) (cy - iconSz / 2f), (int) (cx + iconSz / 2f), (int) (cy + iconSz / 2f));
-                    d.draw(canvas);
-                } catch (Throwable t) {
-                    U.rr(canvas, cx - iconSz / 2, cy - iconSz / 2, iconSz, iconSz, 14, U.fill(U.CARD2));
+        maxLib = Math.max(0, bottom - 980);
+        if (scrollLib > maxLib) scrollLib = maxLib;
+        if (scrollLib < 0) scrollLib = 0;
+        int save = c.save();
+        c.clipRect(296, 210, 1560, 980);
+        float y = 210 - scrollLib;
+        float cw = (1264 - 5 * 16) / 6f;
+        for (int cat = 0; cat < 6; cat++) {
+            if (category >= 0 && category != cat) continue;
+            List<AppItem> list = new ArrayList<>();
+            for (AppItem a : all) if (a.cat == cat) list.add(a);
+            if (list.isEmpty()) continue;
+            // 分类标题
+            U.rr(c, 296, y, 24, 24, 8, U.fill(CAT_GLYPH_BG[cat]));
+            TextPaint gp = U.text(11.5f, CAT_GLYPH_FG[cat], U.BOLD); gp.setTextAlign(Paint.Align.CENTER);
+            c.drawText(CAT_GLYPHS[cat], 308, y + 17, gp); gp.setTextAlign(Paint.Align.LEFT);
+            c.drawText(CAT_NAMES[cat], 330, y + 19, U.text(17.5f, 0xFFEDF4F0, U.BOLD));
+            float tw = U.text(17.5f, 0xFFEDF4F0, U.BOLD).measureText(CAT_NAMES[cat]);
+            c.drawText(list.size() + " 个应用", 340 + tw, y + 18, U.text(12.5f, COL_FAINT, U.SANS));
+            int lx = (int) (352 + tw + U.text(12.5f, COL_FAINT, U.SANS).measureText(list.size() + " 个应用"));
+            Paint line = U.fill(0xFFFFFFFF);
+            line.setShader(new LinearGradient(lx, 0, 1560, 0, new int[]{0x13FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+            c.drawRect(lx, y + 11, 1560, y + 12, line);
+            float gy = y + 33;
+            for (int i = 0; i < list.size(); i++) {
+                int row = i / 6, col = i % 6;
+                float x = 296 + col * (cw + 16);
+                float yy = gy + row * (128 + 16);
+                AppItem a = list.get(i);
+                boolean pinned = isPinned(a);
+                if (pinned) {
+                    U.rr(c, x, yy, cw, 128, 21, U.fill(0x224ADEA8));
+                    U.rr(c, x, yy, cw, 128, 21, U.stroke(0x5C4ADEA8, 1));
+                } else {
+                    U.rr(c, x, yy, cw, 128, 21, U.fill(0x0DFFFFFF));
+                    U.rr(c, x, yy, cw, 128, 21, U.stroke(0x13FFFFFF, 1));
                 }
-            } else {
-                U.rr(canvas, cx - iconSz / 2, cy - iconSz / 2, iconSz, iconSz, 14, U.fill(U.CARD2));
-                TextPaint it = U.text(18f, U.LIME, U.BOLD);
-                it.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText(a.label.isEmpty() ? "?" : a.label.substring(0, 1), cx, cy + 6, it);
-                it.setTextAlign(Paint.Align.LEFT);
+                drawIcon(c, a.icon, x + cw / 2, yy + 49, 58, a.label);
+                TextPaint lp = U.text(15, pinned ? 0xFFF3F8F5 : 0xFFE6EFEA, U.SANS); lp.setTextAlign(Paint.Align.CENTER);
+                String lbl = ellipsize(a.label, lp, cw - 24);
+                c.drawText(lbl, x + cw / 2, yy + 103, lp); lp.setTextAlign(Paint.Align.LEFT);
+                // 可见图钉
+                float px = x + cw - 42, py = yy + 10;
+                if (pinned) {
+                    U.rr(c, px, py, 32, 32, 11, U.fill(0xFF42D8A1));
+                    U.iconPin(c, px + 16, py + 16, 17, COL_INK);
+                } else {
+                    U.rr(c, px, py, 32, 32, 11, U.fill(0x0FFFFFFF));
+                    U.rr(c, px, py, 32, 32, 11, U.stroke(0x16FFFFFF, 1));
+                    U.iconPin(c, px + 16, py + 16, 17, 0xFF8EA39A);
+                }
+                CardHit hit = new CardHit(); hit.item = a;
+                hit.card.set(x, yy, x + cw, yy + 128);
+                hit.pin.set(px, py, px + 32, py + 32);
+                cardHits.add(hit);
             }
-            TextPaint lp = U.text(12f, 0xFFE3EEE8, U.SANS);
-            lp.setTextAlign(Paint.Align.CENTER);
-            String lbl = a.label;
-            if (lp.measureText(lbl) > cw - 12) {
-                while (lbl.length() > 1 && lp.measureText(lbl + "…") > cw - 12) lbl = lbl.substring(0, lbl.length() - 1);
-                lbl = lbl + "…";
-            }
-            canvas.drawText(lbl, cx, cy + iconSz / 2f + 24, lp);
-            lp.setTextAlign(Paint.Align.LEFT);
-            // 已在首页固定的图标打个标记
-            if (tab == 0 && pinnedKeys.contains(a.pkg + "/" + a.cls)) {
-                Paint pk = U.fill(U.LIME);
-                canvas.drawCircle(cx + cw * 0.30f, cy - iconSz * 0.42f, 7f, pk);
-                TextPaint pt = U.text(10f, U.LIME_INK, U.BOLD);
-                pt.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText("★", cx + cw * 0.30f, cy - iconSz * 0.42f + 4f, pt);
-                pt.setTextAlign(Paint.Align.LEFT);
-            }
-            // 最近任务：右上角 ✕ 角标，提示长按可移除/关闭
-            if (tab == 1) {
-                float bx = cx + cw * 0.30f, by = cy - iconSz * 0.42f;
-                canvas.drawCircle(bx, by, 7f, U.fill(0x664ADEA8));
-                TextPaint xt = U.text(10f, U.LIME_INK, U.BOLD);
-                xt.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText("✕", bx, by + 4f, xt);
-                xt.setTextAlign(Paint.Align.LEFT);
+            int rows = (list.size() + 5) / 6;
+            y = gy + rows * 128 + (rows - 1) * 16 + 20;
+        }
+        c.restoreToCount(save);
+        if (maxLib > 1) {
+            float trackX = 1571, top = 216, trackH = 752;
+            U.rr(c, trackX, top, 4, trackH, 2, U.fill(0x12FFFFFF));
+            float kh = Math.max(40, trackH * 752 / (752 + maxLib));
+            float ky = top + (trackH - kh) * (scrollLib / maxLib);
+            U.rr(c, trackX - 1, ky, 6, kh, 3, U.fill(0x884ADEA8));
+        }
+    }
+
+    String ellipsize(String s, TextPaint p, float max) {
+        if (p.measureText(s) <= max) return s;
+        String t = s;
+        while (t.length() > 1 && p.measureText(t + "…") > max) t = t.substring(0, t.length() - 1);
+        return t + "…";
+    }
+
+    void drawIcon(Canvas c, Drawable d, float cx, float cy, float size, String label) {
+        if (d != null) {
+            try {
+                d.setBounds((int) (cx - size / 2), (int) (cy - size / 2), (int) (cx + size / 2), (int) (cy + size / 2));
+                d.draw(c);
+                return;
+            } catch (Throwable ignored) {
             }
         }
-        canvas.restore();
+        U.rr(c, cx - size / 2, cy - size / 2, size, size, size * 0.26f, U.fill(0xFF1A2622));
+        TextPaint p = U.text(size * 0.38f, COL_JADE_SOFT, U.BOLD); p.setTextAlign(Paint.Align.CENTER);
+        String ch = (label == null || label.isEmpty()) ? "?" : label.substring(0, 1);
+        c.drawText(ch, cx, cy + size * 0.14f, p); p.setTextAlign(Paint.Align.LEFT);
+    }
 
-        // 滚动条 + 提示
-        float fy = panel.bottom - 40;
-        String hint = tab == 1
-                ? "共 " + shown.size() + " 个 · 上下滑动查看更多 · 长按可移除"
-                : "共 " + shown.size() + " 个 · 上下滑动查看更多 · 长按可固定到首页";
-        cameraCenter(canvas, hint, panel.centerX(), fy + 4, 11f, U.DIM2);
-        if (maxScroll > 1) {
-            float trackX = panel.right - 18, trackTop = gridTop + 6, trackH = gridH - 12;
-            float knobH = Math.max(28, trackH * gridH / contentH);
-            float knobY = trackTop + (trackH - knobH) * (scrollY / maxScroll);
-            U.rr(canvas, trackX - 2, trackTop, 4, trackH, 2, U.fill(0x14FFFFFF));
-            U.rr(canvas, trackX - 3, knobY, 6, knobH, 3, U.fill(0x664ADEA8));
+    // ---------------- 运行中 ----------------
+    void drawTasks(Canvas c) {
+        c.drawText("运行中", 296, 66, U.text(35, 0xFFF4F8F5, U.BOLD));
+        float tw = U.text(35, 0xFFF4F8F5, U.BOLD).measureText("运行中");
+        int n = tasksValid ? tasks.size() : 0;
+        String cnt = n + " 个任务";
+        float pw = U.text(13, COL_JADE_SOFT, U.MED).measureText(cnt) + 38;
+        U.rr(c, 296 + tw + 14, 44, pw, 30, 11, U.fill(0x1F4ADEA8));
+        U.rr(c, 296 + tw + 14, 44, pw, 30, 11, U.stroke(0x3B4ADEA8, 1));
+        c.drawCircle(296 + tw + 30, 59, 3, U.fill(COL_JADE));
+        c.drawText(cnt, 296 + tw + 40, 64, U.text(13, COL_JADE_SOFT, U.MED));
+        c.drawText("这些应用正在扩展虚拟屏里运行，平板的系统最近任务看不到它们，请在这里查看和关闭。", 296, 99, U.text(14, COL_DIM, U.SANS));
+        // 全部关闭
+        boolean has = tasksValid && !tasks.isEmpty();
+        U.rr(c, rAllClose.left, rAllClose.top, rAllClose.width(), rAllClose.height(), 15, U.fill(has ? 0x1AFF7A76 : 0x0AFFFFFF));
+        U.rr(c, rAllClose.left, rAllClose.top, rAllClose.width(), rAllClose.height(), 15, U.stroke(has ? 0x45FF7A76 : 0x12FFFFFF, 1));
+        U.iconClose(c, rAllClose.left + 24, rAllClose.centerY(), 17, has ? COL_CORAL_TEXT : 0x6673827A);
+        c.drawText("全部关闭", rAllClose.left + 42, rAllClose.centerY() + 5, U.text(14, has ? COL_CORAL_TEXT : 0x6673827A, U.MED));
+
+        taskHits.clear();
+        if (!tasksValid) {
+            TextPaint p = U.text(18, COL_DIM, U.SANS); p.setTextAlign(Paint.Align.CENTER);
+            c.drawText("正在读取虚拟屏任务…", 928, 320, p); p.setTextAlign(Paint.Align.LEFT);
+        } else if (tasks.isEmpty()) {
+            U.rr(c, 760, 196, 336, 64, 22, U.fill(0x0FFFFFFF));
+            U.rr(c, 760, 196, 336, 64, 22, U.stroke(0x14FFFFFF, 1));
+            TextPaint p = U.text(18, 0xFFAFC2B8, U.MED); p.setTextAlign(Paint.Align.CENTER);
+            c.drawText("虚拟屏里没有正在运行的任务", 928, 235, p); p.setTextAlign(Paint.Align.LEFT);
+            TextPaint p2 = U.text(13.5f, COL_DIM, U.SANS); p2.setTextAlign(Paint.Align.CENTER);
+            c.drawText("从左侧「应用库」点按应用即可打开", 928, 300, p2); p2.setTextAlign(Paint.Align.LEFT);
+        } else {
+            int rows = (tasks.size() + 1) / 2;
+            float contentH = rows * 214 + (rows - 1) * 18;
+            maxTasks = Math.max(0, contentH - 640);
+            if (scrollTasks > maxTasks) scrollTasks = maxTasks;
+            if (scrollTasks < 0) scrollTasks = 0;
+            int save = c.save();
+            c.clipRect(296, 122, 1560, 800);
+            for (int i = 0; i < tasks.size(); i++) {
+                TaskGroup g = tasks.get(i);
+                int row = i / 2, col = i % 2;
+                float x = 296 + col * (623 + 18);
+                float y = 126 - scrollTasks + row * (214 + 18);
+                U.rr(c, x, y, 623, 214, 25, U.fill(0x10FFFFFF));
+                U.rr(c, x, y, 623, 214, 25, U.stroke(0x17FFFFFF, 1));
+                // 左侧淡色点缀条
+                U.rr(c, x, y + 28, 3, 158, 2, U.fill(0x884ADEA8));
+                drawIcon(c, g.icon, x + 24 + 32, y + 23 + 32, 64, g.label);
+                TextPaint np = U.text(20, 0xFFF3F8F5, U.BOLD);
+                c.drawText(ellipsize(g.label, np, 360), x + 104, y + 52, np);
+                float nameW = Math.min(360, np.measureText(g.label));
+                // 运行状态胶囊
+                float stX = x + 104 + nameW + 11;
+                float stW = 127;
+                if (stX + stW > x + 598) stX = x + 104;
+                U.rr(c, stX, y + 33, stW, 25, 8, U.fill(0x1F4ADEA8));
+                U.rr(c, stX, y + 33, stW, 25, 8, U.stroke(0x3B4ADEA8, 1));
+                c.drawCircle(stX + 15, y + 45.5f, 3, U.fill(COL_JADE));
+                c.drawText("虚拟屏运行中", stX + 24, y + 50, U.text(11.5f, COL_JADE_SOFT, U.MED));
+                c.drawText("虚拟屏真实任务 · " + g.count + " 个窗口", x + 104, y + 81, U.text(12.5f, COL_DIM, U.SANS));
+                // 底部标签
+                boolean pin = isTaskPinned(g);
+                float tx = x + 24;
+                if (pin) {
+                    float tagW = 126;
+                    U.rr(c, tx, y + 150, tagW, 29, 10, U.fill(0x1A4ADEA8));
+                    U.rr(c, tx, y + 150, tagW, 29, 10, U.stroke(0x314ADEA8, 1));
+                    U.iconPin(c, tx + 16, y + 164.5f, 14, 0xFFA9F2D7);
+                    c.drawText("已固定到首页", tx + 27, y + 169.5f, U.text(12, 0xFFA9F2D7, U.SANS));
+                    tx += tagW + 8;
+                } else {
+                    float tagW = 102;
+                    U.rr(c, tx, y + 150, tagW, 29, 10, U.fill(0x0BFFFFFF));
+                    U.rr(c, tx, y + 150, tagW, 29, 10, U.stroke(0x11FFFFFF, 1));
+                    c.drawText("未固定首页", tx + 12, y + 169.5f, U.text(12, 0xFF9FB5AB, U.SANS));
+                    tx += tagW + 8;
+                }
+                U.rr(c, tx, y + 150, 78, 29, 10, U.fill(0x0BFFFFFF));
+                U.rr(c, tx, y + 150, 78, 29, 10, U.stroke(0x11FFFFFF, 1));
+                c.drawText("任务 " + g.count + " 个", tx + 10, y + 169.5f, U.text(12, 0xFF9FB5AB, U.SANS));
+                // 右侧动作
+                float stopW = 90, openW = 118;
+                float stopR = x + 623 - 24, stopL = stopR - stopW;
+                float openR = stopL - 9, openL = openR - openW;
+                float by = y + 143;
+                U.rr(c, openL, by, openW, 43, 14, U.fill(0x0FFFFFFF));
+                U.rr(c, openL, by, openW, 43, 14, U.stroke(0x17FFFFFF, 1));
+                U.iconArrowUpRight(c, openL + 25, by + 21.5f, 17, COL_SOFT);
+                c.drawText("切回前台", openL + 38, by + 27, U.text(13.5f, COL_SOFT, U.MED));
+                U.rr(c, stopL, by, stopW, 43, 14, U.fill(0x1DFF7A76));
+                U.rr(c, stopL, by, stopW, 43, 14, U.stroke(0x4CFF7A76, 1));
+                U.iconPower(c, stopL + 27, by + 21.5f, 17, 0xFFFFB0AA);
+                c.drawText("关闭", stopL + 43, by + 27, U.text(13.5f, 0xFFFFB0AA, U.MED));
+                TaskHit hit = new TaskHit(); hit.group = g;
+                hit.card.set(x, y, x + 623, y + 214);
+                hit.open.set(openL, by, openL + openW, by + 43);
+                hit.stop.set(stopL, by, stopL + stopW, by + 43);
+                taskHits.add(hit);
+            }
+            c.restoreToCount(save);
+            if (maxTasks > 1) {
+                float trackX = 1571, top = 130, trackH = 660;
+                U.rr(c, trackX, top, 4, trackH, 2, U.fill(0x12FFFFFF));
+                float kh = Math.max(40, trackH * 660 / (660 + maxTasks));
+                float ky = top + (trackH - kh) * (scrollTasks / maxTasks);
+                U.rr(c, trackX - 1, ky, 6, kh, 3, U.fill(0x884ADEA8));
+            }
         }
-
-        canvas.restore();
+        // 底部说明卡（固定，不随任务滚动）
+        U.rr(c, 296, 830, 1264, 118, 23, U.fill(0x1480B8E8));
+        U.rr(c, 296, 830, 1264, 118, 23, U.stroke(0x2B7DB7E8, 1));
+        U.rr(c, 320, 860, 48, 48, 16, U.fill(0x217DB7E8));
+        U.iconInfo(c, 344, 884, 24, 0xFFA6D5F7);
+        c.drawText("这里的「关闭」只结束虚拟屏内的这一个应用任务", 386, 871, U.text(16, 0xFFEAF3F8, U.BOLD));
+        c.drawText("等同从最近任务划走它：不会卸载应用、不会强制停止平板上的同一应用，也不会移除首页快捷方式。", 386, 899, U.text(13.5f, 0xFF90A9B5, U.SANS));
+        c.drawText("只有应用卡死时，才需要长按任务卡片选择「强制停止」。", 386, 923, U.text(13.5f, 0xFF90A9B5, U.SANS));
+        TextPaint foot = U.text(12.5f, 0xFF667D73, U.SANS); foot.setTextAlign(Paint.Align.CENTER);
+        c.drawText("虚拟屏真实任务 · 按最近使用排序 · 关闭后仍可从应用库重新打开", 928, 978, foot); foot.setTextAlign(Paint.Align.LEFT);
     }
 
-    void cameraCenter(Canvas c, String text, float cx, float cy, float size, int color) {
-        TextPaint p = U.text(size, color, U.SANS);
-        p.setTextAlign(Paint.Align.CENTER);
-        c.drawText(text, cx, cy, p);
-        p.setTextAlign(Paint.Align.LEFT);
+    // ---------------- 撤销条 / 确认弹层 ----------------
+    void showSnack(String msg, String action, AppItem item, boolean nowPinned) {
+        snackMsg = msg; snackAction = action == null ? "" : action; snackItem = item; snackUndoPinned = nowPinned;
+        snackUntil = SystemClock.uptimeMillis() + (snackAction.isEmpty() ? 3800 : 6500);
+        h.postDelayed(invalidateTask, 4200);
+        invalidate();
     }
 
-    void drawTab(Canvas c, RectF r, String label, boolean on) {
-        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.fill(on ? 0x2E4ADEA8 : 0x0DFFFFFF));
-        U.rr(c, r.left, r.top, r.width(), r.height(), 17, U.stroke(on ? 0x994ADEA8 : U.LINE, 1f));
-        TextPaint p = U.text(13f, on ? U.LIME : U.DIM, on ? U.MED : U.SANS);
-        p.setTextAlign(Paint.Align.CENTER);
-        c.drawText(label, r.centerX(), r.top + 22, p);
-        p.setTextAlign(Paint.Align.LEFT);
+    final Runnable invalidateTask = new Runnable() { @Override public void run() { invalidate(); } };
+
+    void drawSnack(Canvas c) {
+        if (SystemClock.uptimeMillis() >= snackUntil || snackMsg == null || snackMsg.isEmpty()) return;
+        TextPaint mp = U.text(14.5f, 0xFFEDF5F0, U.MED);
+        TextPaint ap = U.text(14.5f, COL_JADE_SOFT, U.BOLD);
+        float mw = mp.measureText(snackMsg);
+        float aw = snackAction.isEmpty() ? 0 : ap.measureText(snackAction);
+        snackW = 30 + mw + (snackAction.isEmpty() ? 0 : 26 + aw + 18);
+        float x = (W - snackW) / 2f, y = 920;
+        U.rr(c, x, y, snackW, 52, 18, U.fill(0xF2101B17));
+        U.rr(c, x, y, snackW, 52, 18, U.stroke(0x2E4ADEA8, 1));
+        c.drawText(snackMsg, x + 24, y + 33, mp);
+        rSnackAction.set(0, 0, 0, 0);
+        if (!snackAction.isEmpty()) {
+            float ax = x + 24 + mw + 26;
+            U.rr(c, ax - 12, y + 9, aw + 24, 34, 11, U.fill(0x244ADEA8));
+            c.drawText(snackAction, ax, y + 33, ap);
+            rSnackAction.set(x + 24 + mw + 10, y, x + snackW, y + 52);
+        }
     }
 
-    void drawPager(Canvas c, RectF r, String label, boolean enabled) {
-        U.rr(c, r.left, r.top, r.width(), r.height(), 11, U.fill(enabled ? 0x14FFFFFF : 0x08FFFFFF));
-        U.rr(c, r.left, r.top, r.width(), r.height(), 11, U.stroke(enabled ? U.LINE2 : 0x14FFFFFF, 1f));
-        TextPaint p = U.text(11.5f, enabled ? 0xFFE3EEE8 : U.DIM2, U.MED);
-        p.setTextAlign(Paint.Align.CENTER);
-        c.drawText(label, r.centerX(), r.centerY() + 4, p);
-        p.setTextAlign(Paint.Align.LEFT);
+    void drawDialog(Canvas c) {
+        c.drawRect(0, 0, W, H, U.fill(0xBD020706));
+        String kicker, title, body, note, cancel, confirm;
+        boolean coral = true;
+        TaskGroup g = dialogGroup;
+        if (dialogType == 1) {
+            kicker = "关闭虚拟屏任务"; title = "关闭「" + (g == null ? "" : g.label) + "」？";
+            body = "将结束它在扩展虚拟屏中的任务，未保存的播放或编辑进度可能丢失。";
+            note = "首页快捷方式会保留。不会卸载应用，也不会强制停止平板上的同一应用。";
+            cancel = "取消"; confirm = "关闭任务";
+        } else if (dialogType == 2) {
+            kicker = "高级操作 · 强制停止"; title = "强制停止「" + (g == null ? "" : g.label) + "」？";
+            body = "会停止整个应用，包括后台服务和闹钟，而不只是虚拟屏里的这个任务。";
+            note = "平板上的同一应用也会被停止，未保存的数据可能丢失。仅在应用无响应时使用。";
+            cancel = "取消"; confirm = "强制停止";
+        } else {
+            kicker = "关闭虚拟屏任务"; title = "关闭全部 " + (tasksValid ? tasks.size() : 0) + " 个任务？";
+            body = "将结束虚拟扩展屏上所有正在运行的应用任务，未保存的进度可能丢失。";
+            note = "首页快捷方式和应用库都会保留；不会卸载应用，也不会影响平板上的同一应用。";
+            cancel = "取消"; confirm = "全部关闭";
+        }
+        float dw = 584, dx = (W - dw) / 2f;
+        TextPaint bp = U.text(14.5f, 0xFF9EB3A9, U.SANS);
+        float noteW = 506;
+        // 手动折行计算高度
+        List<String> bodyLines = wrap(body, bp, 470), noteLines = wrap(note, U.text(13, 0xFFA8D7C6, U.SANS), noteW - 62);
+        float noteH = 24 + noteLines.size() * 21;
+        float dh = 34 + 78 + 19 + 16 + 8 + 34 + 12 + bodyLines.size() * 25 + 19 + noteH + 25 + 54 + 32;
+        float top = (H - dh) / 2f, x = dx;
+        dialogTop = top; dialogH = dh;
+        Paint bg = U.fill(0xFFFFFFFF);
+        bg.setShader(new LinearGradient(x, top, x + dw, top + dh, new int[]{0xFF172520, 0xFF101A16, 0xFF0C1411}, null, Shader.TileMode.CLAMP));
+        U.rr(c, x, top, dw, dh, 31, bg);
+        U.rr(c, x, top, dw, dh, 31, U.stroke(0x1DFFFFFF, 1));
+        float cy = top + 34 + 39;
+        // 图标底座
+        Drawable ic = g == null ? null : g.icon;
+        U.rr(c, x + dw / 2 - 39, cy - 39, 78, 78, 24, U.fill(0xFF20352D));
+        if (dialogType == 3) U.iconLayers(c, x + dw / 2, cy, 38, COL_JADE_SOFT);
+        else drawIcon(c, ic, x + dw / 2, cy, 58, g == null ? "应" : g.label);
+        // 右下角徽标
+        float bx = x + dw / 2 + 39 - 7, by = cy + 39 - 7;
+        c.drawCircle(bx, by, 15.5f, U.fill(0xFF111B17));
+        c.drawCircle(bx, by, 13.5f, U.fill(coral ? 0xFF3B1C19 : 0xFF3B2B17));
+        if (dialogType == 2) U.iconPower(c, bx, by, 15, 0xFFFFB0AA); else U.iconPin(c, bx, by, 15, coral ? 0xFFFFB0AA : 0xFFFFD08C);
+        float ty = cy + 39 + 19 + 16;
+        TextPaint kp = U.text(11.5f, dialogType == 2 ? 0xFFE0A982 : 0xFF7F9B90, U.BOLD); kp.setTextAlign(Paint.Align.CENTER);
+        c.drawText(kicker, x + dw / 2, ty + 12, kp);
+        ty += 16 + 8 + 26;
+        TextPaint tp = U.text(24, 0xFFF4F8F5, U.BOLD); tp.setTextAlign(Paint.Align.CENTER);
+        c.drawText(title, x + dw / 2, ty, tp);
+        ty += 12;
+        TextPaint bd = U.text(14.5f, 0xFF9EB3A9, U.SANS); bd.setTextAlign(Paint.Align.CENTER);
+        for (String ln : bodyLines) { ty += 25; c.drawText(ln, x + dw / 2, ty, bd); }
+        bd.setTextAlign(Paint.Align.LEFT);
+        ty += 19;
+        // 说明框
+        int noteBg = dialogType == 2 ? 0x1AFF7A76 : 0x134ADEA8;
+        int noteBorder = dialogType == 2 ? 0x33FF7A76 : 0x294ADEA8;
+        int noteFg = dialogType == 2 ? 0xFFFFB8B2 : 0xFFA8D7C6;
+        U.rr(c, x + 39, ty, noteW, noteH, 15, U.fill(noteBg));
+        U.rr(c, x + 39, ty, noteW, noteH, 15, U.stroke(noteBorder, 1));
+        if (dialogType == 2) U.iconInfo(c, x + 39 + 26, ty + 23, 17, dialogType == 2 ? 0xFFFFB0AA : COL_JADE);
+        else U.iconPin(c, x + 39 + 26, ty + 23, 17, COL_JADE);
+        TextPaint npn = U.text(13, noteFg, U.SANS);
+        float ny = ty + 12;
+        for (String ln : noteLines) { ny += 21; c.drawText(ln, x + 39 + 46, ny - 5, npn); }
+        ty += noteH + 25;
+        // 按钮
+        float totalW = 506, gapB = 12, cancelW = 220, confirmW = totalW - gapB - cancelW;
+        rDialogCancel.set(x + 39, ty, x + 39 + cancelW, ty + 54);
+        rDialogConfirm.set(rDialogCancel.right + gapB, ty, rDialogCancel.right + gapB + confirmW, ty + 54);
+        U.rr(c, rDialogCancel.left, rDialogCancel.top, rDialogCancel.width(), rDialogCancel.height(), 17, U.fill(0x11FFFFFF));
+        U.rr(c, rDialogCancel.left, rDialogCancel.top, rDialogCancel.width(), rDialogCancel.height(), 17, U.stroke(0x1DFFFFFF, 1));
+        TextPaint cbp = U.text(15.5f, 0xFFE1ECE6, U.MED); cbp.setTextAlign(Paint.Align.CENTER);
+        c.drawText(cancel, rDialogCancel.centerX(), rDialogCancel.centerY() + 5.5f, cbp);
+        Paint danger = U.fill(0xFFFFFFFF);
+        if (dialogType == 2) danger.setShader(new LinearGradient(0, rDialogConfirm.top, 0, rDialogConfirm.bottom, new int[]{0xFFFFD38B, 0xFFF5B45C, 0xFFE99D42}, null, Shader.TileMode.CLAMP));
+        else danger.setShader(new LinearGradient(0, rDialogConfirm.top, 0, rDialogConfirm.bottom, new int[]{0xFFFF9A94, 0xFFFF7A76, 0xFFF2615D}, null, Shader.TileMode.CLAMP));
+        U.rr(c, rDialogConfirm.left, rDialogConfirm.top, rDialogConfirm.width(), rDialogConfirm.height(), 17, danger);
+        TextPaint cfp = U.text(15.5f, dialogType == 2 ? 0xFF2E1B04 : 0xFF300B09, U.BOLD); cfp.setTextAlign(Paint.Align.CENTER);
+        float ctw = cfp.measureText(confirm);
+        float iconW = 19 + 7;
+        c.drawText(confirm, rDialogConfirm.centerX() + iconW / 2 - 1, rDialogConfirm.centerY() + 5.5f, cfp);
+        float ix = rDialogConfirm.centerX() - (ctw + iconW) / 2 + 9;
+        if (dialogType == 2) U.iconPower(c, ix, rDialogConfirm.centerY(), 18, 0xFF2E1B04); else U.iconClose(c, ix, rDialogConfirm.centerY(), 18, 0xFF300B09);
+        cbp.setTextAlign(Paint.Align.LEFT);
     }
 
-    @Override
-    public boolean onTouchEvent(MotionEvent ev) {
-        // 抬手才生效；拖动是上下滑动；长按图标可固定/取消固定到首页
+    List<String> wrap(String text, TextPaint p, float maxW) {
+        List<String> out = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (p.measureText(line.toString() + ch) > maxW && line.length() > 0) { out.add(line.toString()); line.setLength(0); }
+            line.append(ch);
+        }
+        if (line.length() > 0) out.add(line.toString());
+        return out;
+    }
+
+    // ---------------- 触摸与动作 ----------------
+    int hitTest(float x, float y) {
+        downIdx = -1;
+        if (rClose.contains(x, y)) return HIT_CLOSE;
+        if (rNavLib.contains(x, y)) return HIT_NAV_LIB;
+        if (rNavRun.contains(x, y)) return HIT_NAV_RUN;
+        for (int i = 0; i < rCats.length; i++) if (rCats[i].contains(x, y)) { downIdx = i; return HIT_CAT; }
+        if (tab == 0) {
+            for (int i = 0; i < cardHits.size(); i++) {
+                CardHit ch = cardHits.get(i);
+                if (ch.pin.contains(x, y)) { downIdx = i; return HIT_PIN; }
+                if (ch.card.contains(x, y)) { downIdx = i; return HIT_APP; }
+            }
+        } else {
+            if (rAllClose.contains(x, y)) return HIT_ALLCLOSE;
+            for (int i = 0; i < taskHits.size(); i++) {
+                TaskHit th = taskHits.get(i);
+                if (th.stop.contains(x, y)) { downIdx = i; return HIT_TASK_STOP; }
+                if (th.open.contains(x, y)) { downIdx = i; return HIT_TASK_OPEN; }
+                if (th.card.contains(x, y)) { downIdx = i; return HIT_TASK_CARD; }
+            }
+        }
+        return HIT_NONE;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent ev) {
+        fit();
+        float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
         int act = ev.getActionMasked();
         if (act == MotionEvent.ACTION_DOWN) {
-            float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
-            downX = x;
-            downY = y;
-            startScroll = scrollY;
-            stopFling();   // 再次按下立即打断惯性，手指接管
-            vn = 0;
-            moved = false;
-            longPressed = false;
-            pending = 0;
-            pendingIdx = -1;
-            if (!panel.contains(x, y)) {
-                pending = ACT_CLOSE;
-            } else if (rClose.contains(x, y)) {
-                pending = ACT_CLOSE;
-            } else if (rTab0.contains(x, y)) {
-                pending = ACT_TAB0;
-            } else if (rTab1.contains(x, y)) {
-                pending = ACT_TAB1;
-            } else {
-                inGrid = (y >= gridTop && y <= gridTop + gridH);
-                int idx = indexAt(x, y);
-                if (idx >= 0) {
-                    pending = ACT_ITEM;
-                    pendingIdx = idx;
-                }
+            moved = false; longFired = false; downInSnack = false;
+            downX = x; downY = y; downT = SystemClock.uptimeMillis();
+            if (dialogType != 0) {
+                downDialog = rDialogCancel.contains(x, y) ? DIALOG_CANCEL : (rDialogConfirm.contains(x, y) ? DIALOG_CONFIRM : DIALOG_NONE);
+                return true;
             }
-            h.removeCallbacks(longPressTask);
-            h.postDelayed(longPressTask, 550);
-            android.util.Log.i("Y700Panel", "DOWN x=" + x + " y=" + y + " pending=" + pending
-                    + " idx=" + pendingIdx + " grid=" + gridLeft + "," + gridTop + "," + cw + "," + ch);
+            if (SystemClock.uptimeMillis() < snackUntil && !snackAction.isEmpty() && rSnackAction.contains(x, y)) {
+                downInSnack = true; return true;
+            }
+            downKind = hitTest(x, y);
+            downScroll = tab == 0 ? scrollLib : scrollTasks;
+            if (downKind == HIT_TASK_CARD) {
+                h.postDelayed(longPressTask, 560);
+            }
             return true;
         }
         if (act == MotionEvent.ACTION_MOVE) {
-            float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
-            pushSample(y, ev.getEventTime());
-            float dx = x - downX, dy = y - downY;
-            if (Math.abs(dx) > SLOP || Math.abs(dy) > SLOP) {
-                if (!moved) {
-                    moved = true;
-                    h.removeCallbacks(longPressTask);
-                }
+            if (dialogType != 0) return true;
+            float dx = Math.abs(x - downX), dy = Math.abs(y - downY);
+            if (!moved && (dx > SLOP || dy > SLOP)) {
+                moved = true; h.removeCallbacks(longPressTask);
             }
-            if (moved && inGrid) {
-                // 网格内上下滑动
-                float ny = startScroll - dy;
-                if (ny < 0) ny = 0;
-                if (ny > maxScroll) ny = maxScroll;
-                if (ny != scrollY) {
-                    scrollY = ny;
-                    invalidate();
-                }
+            if (moved && downKind != HIT_APP && downKind != HIT_PIN && downKind != HIT_TASK_OPEN && downKind != HIT_TASK_STOP) {
+                float ns = downScroll + (downY - y);
+                if (tab == 0) { scrollLib = Math.max(0, Math.min(maxLib, ns)); }
+                else { scrollTasks = Math.max(0, Math.min(maxTasks, ns)); }
+                invalidate();
             }
             return true;
         }
         if (act == MotionEvent.ACTION_UP) {
             h.removeCallbacks(longPressTask);
-            float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
-            android.util.Log.i("Y700Panel", "UP x=" + x + " y=" + y + " pending=" + pending
-                    + " idx=" + pendingIdx + " moved=" + moved);
-            int p = pending;
-            int idx = pendingIdx;
-            pending = 0;
-            pendingIdx = -1;
-            if (longPressed) return true;
-            if (moved) {
-                startFling(releaseVelocity(ev.getEventTime()));
+            if (dialogType != 0) {
+                int db = rDialogCancel.contains(x, y) ? DIALOG_CANCEL : (rDialogConfirm.contains(x, y) ? DIALOG_CONFIRM : DIALOG_NONE);
+                if (db != DIALOG_NONE && db == downDialog) {
+                    if (db == DIALOG_CANCEL) dialogType = 0; else confirmDialog();
+                }
+                downDialog = DIALOG_NONE;
+                invalidate();
                 return true;
             }
-            switch (p) {
-                case ACT_CLOSE:
-                    if (listener != null) listener.onClose();
-                    return true;
-                case ACT_TAB0:
-                    tab = 0;
-                    scrollY = 0;
-                    refreshShown();
-                    invalidate();
-                    return true;
-                case ACT_TAB1:
-                    tab = 1;
-                    scrollY = 0;
-                    refreshShown();
-                    invalidate();
-                    return true;
-                case ACT_ITEM:
-                    if (idx >= 0 && idx < shown.size() && listener != null) {
-                        listener.onLaunch(shown.get(idx));
-                    }
-                    return true;
-                default:
-                    return true;
+            if (downInSnack) {
+                downInSnack = false;
+                if (SystemClock.uptimeMillis() < snackUntil && !snackAction.isEmpty() && rSnackAction.contains(x, y)) undoSnack();
+                invalidate();
+                return true;
             }
+            if (moved || longFired) return true;
+            perform(downKind, downIdx);
+            return true;
         }
         if (act == MotionEvent.ACTION_CANCEL) {
-            android.util.Log.i("Y700Panel", "CANCEL pending=" + pending + " idx=" + pendingIdx);
-            h.removeCallbacks(longPressTask);
-            pending = 0;
-            pendingIdx = -1;
-            return true;
+            h.removeCallbacks(longPressTask); downInSnack = false; return true;
         }
         return true;
     }
 
-    /** 缓存固定集合（key=pkg/cls）：开抽屉和切换固定后刷新，滚动时不再每帧解析。 */
-    void refreshPinned() {
-        pinnedKeys.clear();
-        try {
-            for (DeskPins.Item it : DeskPins.list(getContext())) pinnedKeys.add(it.pkg + "/" + it.cls);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 每个 MOVE 帧推一个速度采样（设计坐标+毫秒），供抬手时计算速度。 */
-    void pushSample(float y, long t) {
-        if (vn < vyHist.length) {
-            vyHist[vn] = y;
-            vtHist[vn] = t;
-            vn++;
-        } else {
-            System.arraycopy(vyHist, 1, vyHist, 0, vyHist.length - 1);
-            System.arraycopy(vtHist, 1, vtHist, 0, vtHist.length - 1);
-            vyHist[vyHist.length - 1] = y;
-            vtHist[vtHist.length - 1] = t;
-        }
-    }
-
-    /** 抬手速度（设计坐标/秒）：取最近 120ms 内最早采样，比整段手势平均更接近真实手指速度。 */
-    float releaseVelocity(long now) {
-        if (vn < 2 || now - vtHist[vn - 1] > 120) return 0f;
-        int i0 = 0;
-        for (int i = vn - 1; i >= 0; i--) {
-            if (now - vtHist[i] <= 120) i0 = i;
-            else break;
-        }
-        float dt = (vtHist[vn - 1] - vtHist[i0]) / 1000f;
-        if (dt <= 0.004f) return 0f;
-        return (vyHist[vn - 1] - vyHist[i0]) / dt;   // 正=手指向下=内容向上滚
-    }
-
-    void stopFling() {
-        h.removeCallbacks(flingTask);
-        flingVel = 0f;
-    }
-
-    /** 抬手后惯性减速（无缝丝滑滚动），不再吸附跳回整页。 */
-    void startFling(float v) {
-        stopFling();
-        if (v > 4500f) v = 4500f;
-        if (v < -4500f) v = -4500f;
-        if (Math.abs(v) < 50f) return;   // 慢放：停在手指离开的位置
-        flingVel = v;
-        flingLastT = SystemClock.uptimeMillis();
-        h.postDelayed(flingTask, 16);
-    }
-
-    final Runnable flingTask = new Runnable() {
-        @Override
-        public void run() {
-            long now = SystemClock.uptimeMillis();
-            float dt = (now - flingLastT) / 1000f;
-            flingLastT = now;
-            if (dt <= 0f) dt = 0.016f;
-            flingVel *= (float) Math.exp(-dt / 0.22f);   // 指数衰减≈摩擦
-            float ny = scrollY - flingVel * dt;          // 手指向下(v>0) -> 偏移减小
-            if (ny < 0f || ny > maxScroll) {             // 碰边即停，不回弹不吸附
-                scrollY = ny < 0f ? 0f : maxScroll;
-                invalidate();
-                stopFling();
-                return;
-            }
-            scrollY = ny;
-            invalidate();
-            if (Math.abs(flingVel) < 30f) {
-                stopFling();
-                return;
-            }
-            h.postDelayed(flingTask, 16);
-        }
-    };
-
-    /** 命中测试：返回 shown 里的下标，-1 表示没命中。 */
-    int indexAt(float x, float y) {
-        // 先判断是否落在可见网格区（视图坐标），再换算成内容坐标找行
-        if (y < gridTop || y > gridTop + gridH) return -1;
-        if (x < gridLeft || x > gridLeft + cw * COLS) return -1;
-        float cy = y + scrollY;                 // 内容坐标
-        int col = (int) ((x - gridLeft) / cw);
-        int row = (int) ((cy - gridTop) / ch);
-        if (col < 0 || col >= COLS || row < 0) return -1;
-        int idx = row * COLS + col;
-        return idx < shown.size() ? idx : -1;
-    }
-
     final Runnable longPressTask = new Runnable() {
-        @Override
-        public void run() {
-            if (moved || pending != ACT_ITEM) return;
-            int idx = pendingIdx;
-            if (idx < 0 || idx >= shown.size()) return;
-            longPressed = true;
-            AppItem it = shown.get(idx);
-            if (tab == 1) {
-                // 最近任务：长按移除（卸载或不再需要的条目直接清掉），不再固定到首页
-                Recents.remove(getContext(), it.pkg, it.cls);
-                for (int i = recentsCache.size() - 1; i >= 0; i--) {
-                    AppItem a = recentsCache.get(i);
-                    if (a.pkg.equals(it.pkg) && a.cls.equals(it.cls)) recentsCache.remove(i);
-                }
-                refreshShown();
-                invalidate();
-                android.widget.Toast.makeText(getContext(), "已移除「" + it.label + "」", android.widget.Toast.LENGTH_SHORT).show();
-            } else {
-                boolean pinned = DeskPins.toggle(getContext(), it.pkg, it.cls, it.label);
-                refreshPinned();
-                invalidate();
-                if (listener != null) listener.onPinChanged(it.label, pinned);
-            }
+        @Override public void run() {
+            if (moved || downKind != HIT_TASK_CARD || downIdx < 0 || downIdx >= taskHits.size()) return;
+            longFired = true;
+            dialogGroup = taskHits.get(downIdx).group;
+            dialogType = 2;
+            snackUntil = 0;
+            invalidate();
         }
     };
+
+    void undoSnack() {
+        if (snackItem == null) return;
+        boolean restore = !snackUndoPinned;
+        DeskPins.setPinned(getContext(), snackItem.pkg, snackItem.cls, snackItem.label, restore);
+        refreshPinned();
+        String msg = restore ? "已恢复「" + snackItem.label + "」的首页快捷方式" : "已取消固定「" + snackItem.label + "」";
+        snackMsg = msg; snackAction = ""; snackUntil = SystemClock.uptimeMillis() + 2600;
+        h.postDelayed(invalidateTask, 2800);
+        invalidate();
+    }
+
+    void perform(int kind, int idx) {
+        if (kind == HIT_NONE) return;
+        if (kind == HIT_CLOSE) { hideOverlay(); return; }
+        if (kind == HIT_NAV_LIB) { if (tab != 0) open(0); return; }
+        if (kind == HIT_NAV_RUN) { if (tab != 1) open(1); return; }
+        if (kind == HIT_CAT) {
+            if (tab == 1) { tab = 0; h.removeCallbacks(taskPoll); }
+            category = idx == 0 ? -1 : idx - 1;
+            scrollLib = 0;
+            invalidate();
+            return;
+        }
+        if (kind == HIT_PIN && idx >= 0 && idx < cardHits.size()) {
+            AppItem a = cardHits.get(idx).item;
+            boolean now = !isPinned(a);
+            DeskPins.setPinned(getContext(), a.pkg, a.cls, a.label, now);
+            refreshPinned();
+            showSnack((now ? "已固定「" : "已取消固定「") + a.label + "」" + (now ? "到首页" : ""), "撤销", a, now);
+            return;
+        }
+        if (kind == HIT_APP && idx >= 0 && idx < cardHits.size()) {
+            AppItem a = cardHits.get(idx).item;
+            h.removeCallbacks(taskPoll);
+            if (listener != null) listener.onLaunch(a);
+            return;
+        }
+        if (kind == HIT_ALLCLOSE) {
+            if (tasksValid && !tasks.isEmpty()) { dialogGroup = null; dialogType = 3; snackUntil = 0; invalidate(); }
+            return;
+        }
+        if (idx < 0 || idx >= taskHits.size()) return;
+        TaskGroup g = taskHits.get(idx).group;
+        if (kind == HIT_TASK_OPEN || kind == HIT_TASK_CARD) {
+            AppItem a = new AppItem(); a.label = g.label; a.pkg = g.pkg; a.cls = g.cls; a.icon = g.icon;
+            h.removeCallbacks(taskPoll);
+            if (listener != null) listener.onLaunch(a);
+        } else if (kind == HIT_TASK_STOP) {
+            dialogGroup = g; dialogType = 1; snackUntil = 0; invalidate();
+        }
+    }
+
+    void confirmDialog() {
+        int type = dialogType;
+        TaskGroup g = dialogGroup;
+        dialogType = 0; dialogGroup = null;
+        int vd = vdId();
+        if (type == 1 && g != null) {
+            if (vd > 0) Bridge.send("vd_close " + vd + " " + g.pkg);
+            tasks.remove(g);
+            tasksStamp = 0;
+            tasksValid = true;
+            snackMsg = "正在关闭「" + g.label + "」的虚拟屏任务 · 首页快捷方式保留";
+            snackAction = ""; snackUntil = SystemClock.uptimeMillis() + 3800;
+            h.postDelayed(invalidateTask, 4000);
+            if (vd > 0) h.postDelayed(new Runnable() { @Override public void run() { requestTasks(); } }, 650);
+        } else if (type == 2 && g != null) {
+            if (vd > 0) Bridge.send("vd_fs " + vd + " " + g.pkg);
+            tasks.remove(g);
+            tasksStamp = 0;
+            tasksValid = true;
+            snackMsg = "正在强制停止「" + g.label + "」· 该应用在所有屏幕都会被停止";
+            snackAction = ""; snackUntil = SystemClock.uptimeMillis() + 4500;
+            h.postDelayed(invalidateTask, 4700);
+            if (vd > 0) h.postDelayed(new Runnable() { @Override public void run() { requestTasks(); } }, 800);
+        } else if (type == 3) {
+            List<String> pkgs = new ArrayList<>();
+            for (TaskGroup t : tasks) if (!pkgs.contains(t.pkg)) pkgs.add(t.pkg);
+            for (String pk : pkgs) if (vd > 0) Bridge.send("vd_close " + vd + " " + pk);
+            int n = tasks.size();
+            tasks.clear();
+            tasksStamp = 0;
+            tasksValid = true;
+            snackMsg = "正在关闭全部 " + n + " 个虚拟屏任务 · 快捷方式已保留";
+            snackAction = ""; snackUntil = SystemClock.uptimeMillis() + 4200;
+            h.postDelayed(invalidateTask, 4400);
+            if (vd > 0) h.postDelayed(new Runnable() { @Override public void run() { requestTasks(); } }, 900);
+        }
+        invalidate();
+    }
 }

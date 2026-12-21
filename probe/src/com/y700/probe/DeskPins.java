@@ -76,6 +76,29 @@ final class DeskPins {
     }
 
     /** 固定/取消固定，返回操作后的状态（true=已固定）。 */
+    /** 幂等设置固定状态（撤销用），返回最终是否已固定。 */
+    static boolean setPinned(Context c, String pkg, String cls, String label, boolean pinned) {
+        if (pkg == null || cls == null) return false;
+        List<Item> cur = list(c);
+        int found = -1;
+        for (int i = 0; i < cur.size(); i++) {
+            if (pkg.equals(cur.get(i).pkg) && cls.equals(cur.get(i).cls)) { found = i; break; }
+        }
+        boolean changed = false;
+        if (pinned && found < 0) {
+            Item it = new Item();
+            it.pkg = pkg; it.cls = cls; it.label = label == null ? pkg : label;
+            cur.add(0, it);
+            if (cur.size() > 12) cur.remove(cur.size() - 1);
+            changed = true;
+        } else if (!pinned && found >= 0) {
+            cur.remove(found);
+            changed = true;
+        }
+        if (changed) { save(c, cur); notifyChanged(); }
+        return changed;
+    }
+
     static boolean toggle(Context c, String pkg, String cls, String label) {
         if (pkg == null || cls == null) return false;
         List<Item> cur = list(c);

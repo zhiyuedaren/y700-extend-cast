@@ -41,6 +41,11 @@
     - 中间全部状态横向排开（x≈436..1244）：输出 `3840×2160` + `60Hz` 与帧率数值用 **30px 大字**（旧版 20px），帧率≥59.5 青玉绿并带小号“稳定”；**渲染负载**（数值 24px，`Mirror.renderMs` 单帧电视+预览耗时/16.7ms）、**GPU/CPU**（24px + 4px 进度条）；负载颜色 <70% 青玉绿、70–90% 琥珀、>90% 珊瑚红。
     - 右侧三个独立大号按钮（同为 y=912..990、高78、圆角20、图标26 + 文字14.5）：直接触控（108 宽，当前模式青玉渐变高亮）、触控板（92 宽，当前模式时高亮）、珊瑚红 断开（92 宽），x=1260..1572；点当前已激活的模式不动作，点另一个才切换。`CastChrome.setState` 不接收主屏文案参数。
   - `CastChrome` 只在底部控制台区域绘制并消费触摸；视频区域触摸直接落到预览 `SurfaceView`。设计稿/预览见 `ui/preview-v0.5.html`、`ui/preview-v0.5-cast.png`（`preview-v0.4.*` 为上一版顶部 HUD + 悬浮底栏，已废弃）。
+- **v0.6「应用与任务中心」（2026-12-21 已落地并真机验证）**：预览稿见 `ui/preview-v0.6-apps.html` / `ui/preview-v0.6-*.png`。
+  - `AppPanel.java` 重写为 1600×1002 平板覆盖层：**应用库**按用途自动归类（影音/游戏/社交/办公/工具/系统，真实应用44个的计数来自 `PackageManager` 启动器列表 + `ApplicationInfo.category`/关键词归类），每张卡片右上角可见图钉，点按即固定/取消并显示6.5秒“撤销”条（`DeskPins.setPinned` 幂等设置）；不再用长按切换固定。**运行中**每0.9秒向守护请求真实 VD 任务，按包名合并窗口，显示“虚拟屏运行中 / N 个窗口 / 是否固定首页”，支持切回前台、点“关闭”二次确认、全部关闭二次确认；长按任务卡片进入“强制停止”二次确认（仅卡死兜底）。`Recents.java` 仍保留为历史记录，不再作为最近任务界面。
+  - `Injector.java` 新增 `vd_tasks <vd>`：反射 `ActivityTaskManager.getAllRootTaskInfosOnDisplay`（回退 `getTasks(200,false,false,vd)`），只列该 VD 任务并排除 `com.y700.probe` 自身，原子写 `files/tasks.txt`（`ok <epochMs> <vd>` + `task <taskId> <pkg> <cls>` + `end <n>`）。`vd_close <vd> <pkg>` 仅对匹配包名的 VD 任务调用 `removeTask(taskId)`，等待700ms后重写快照；`vd_fs <vd> <pkg>` 才调用 `am force-stop <pkg>`（停整个包，会影响主屏同一应用）。
+  - `DeskActivity.java` 重做虚拟屏首页（1280×720 设计稿 / 3840×2160 3× 渲染）：石墨墨绿大时钟、固定应用磁贴、右上“整理首页”入口与计数；**长按磁贴只弹二次确认，不直接移除**，默认“取消，保留”，确认后移除并给6.5秒“撤销”条；整理模式下磁贴右上角显示珊瑚红 − 按钮，点击同样二次确认。`DeskPins.setPinned` 返回是否发生变更，供撤销条判断。
+  - 实测：图钉固定/取消与撤销恢复 prefs；首页长按弹窗期间固定列表不变、取消保留、确认后移除、撤销恢复；VD 内运行 MPV/哔哩哔哩时任务中心列出真实任务，关闭哔哩哔哩仅移除其 taskId，MPV 任务保留，应用仍安装、首页固定不变；全部关闭移除全部 VD 任务而快捷方式保留。
 - **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（投送开始后自动启动 `DeskActivity` 作为 VD 桌面）。
 - **输入回传**：App 把预览坐标按比例映射为 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（`Bridge`；App 创建，root `ksu` 域可读），守护进程读取后反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入。
   - 直接触控：多指 `mt`；MOVE 事件每 vsync 合并一次再发（`coalesceMove`，可用 DEBUG 广播关）。
@@ -69,7 +74,10 @@
 | `tprof <n>` / `tstat` | 触控注入画像切换 / 打印统计 |
 | `need_binder` | 让守护进程重新 `sendBroadcast` 交接 `y700vd` Binder |
 | `ime_on` / `ime_off` | 旧版调试命令：切换 / 恢复系统输入法；当前 App 不再发送 |
-| `vd_clean <vdId>` | 异步移除该 display 上全部 root task（反射 `ActivityTaskManager`） |
+| `vd_clean <vdId>` | 异步移除该 display 上全部 root task（反射 `ActivityTaskManager`；断开投送时清理整屏） |
+| `vd_tasks <vdId>` | 异步查询该 VD 真实任务并原子写 App 私有 `files/tasks.txt`（排除自身桌面） |
+| `vd_close <vdId> <pkg>` | 只移除该 VD 上属于 `<pkg>` 的任务（`removeTask`），不 force-stop、不影响其他应用/主屏 |
+| `vd_fs <vdId> <pkg>` | 高级兜底：`am force-stop <pkg>` 停整个应用包，再刷新任务快照 |
 | `tlist` / `tmove <taskId> <displayId>` | 诊断：列出全部 root task / 把 task 搬到指定 display |
 | `vdtest W H dpi` / `vdtest_off` / `svc_test` | 诊断：root 进程自建受信任 VD 测试 / 释放 / 重新注册 Binder 服务 |
 | `q` | 忽略（守护进程常驻，不退出） |
@@ -117,9 +125,9 @@ y700-extend-cast/
 │     ├─ Bridge.java           ← App 侧 FIFO 客户端（单例、自动重连、发送队列）
 │     ├─ CastChrome.java       ← v0.5 底部一体控制台 · 单行大按钮版（左：返回/主页/多任务/应用四个大按钮；中：输出/帧率/渲染/GPU/CPU 全部状态横向排开；右：直接触控/触控板/断开三个大按钮；无标题/提示/主屏文案），只在视频下方绘制与接收触摸
 │     ├─ KbdView.java          ← 旧自绘键盘（ASCII，发 txt/key），已不挂载，仅留作回退参考
-│     ├─ AppPanel.java         ← 应用抽屉 + 最近任务（tabs、上下滑动惯性滚动、长按固定/取消固定、近期 ✕ 移除）
-│     ├─ Recents.java          ← 最近启动应用，最多 8 个（`SharedPreferences("y700")` key `recents`）
-│     ├─ DeskActivity.java     ← VD 上的 16:9 桌面（时钟 + 固定应用磁贴，横向滑动/惯性，长按移出，VdGuard）
+│     ├─ AppPanel.java         ← v0.6 应用与任务中心（分类应用库 + 可见图钉固定/撤销；真实 VD 运行中任务、切回前台、关闭/全部关闭/强制停止二次确认）
+│     ├─ Recents.java          ← 历史启动记录，最多 8 个（`SharedPreferences("y700")` key `recents`，v0.6 界面不再展示为“最近任务”）
+│     ├─ DeskActivity.java     ← v0.6 VD 16:9 桌面（新时钟/磁贴、整理首页、长按二次确认移除+撤销、VdGuard）
 │     ├─ DeskPins.java         ← 首页固定应用列表（`SharedPreferences("y700")` key `desk_pins`）
 │     ├─ CursorView.java       ← 触控板模式的指针浮层
 │     ├─ PadTestActivity.java  ← VD 上验证触控/按键/文字的测试页
@@ -194,7 +202,7 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 ### A. 已实现并验证过的主要功能（12-16 ～ 12-19）
 
 - 受信任虚拟屏（root 创建）+ 电视 `Presentation` + 平板预览同帧输出；分辨率 1440p / 1080p / 4K 选项（1440p 实测；1080p/4K 未做性能评估）。
-- 预览直接触控（多指）、触控板模式（`mm/mc/ms` + 指针）、虚拟屏上的系统输入法（微信/ZUI 自带可输入，App 不改默认输入法）、应用抽屉（上下滑动 + 惯性 + 长按固定/取消固定）、最近任务（最多 8 个，长按/✕ 移除）、VD 桌面（固定应用磁贴、横向滑动、长按移出）、控制条（返回/主页/多任务/应用/输入切换/断开）。
+- 预览直接触控（多指）、触控板模式（`mm/mc/ms` + 指针）、虚拟屏上的系统输入法（微信/ZUI 自带可输入，App 不改默认输入法）、控制条（返回/主页/多任务/应用/输入切换/断开）。v0.6 已将旧应用抽屉/最近任务/桌面长按直接移出替换为：分类应用库 + 可见图钉固定/撤销、真实 VD 运行任务中心（单应用/全部关闭二次确认、强制停止兜底）、VD 桌面长按二次确认移除 + 撤销（详见上方 v0.6 条）。
 - 兼容镜像整体移除；投送不再切换系统输入法；`VdGuard` 防止 VD Activity 落到主屏；息屏/拔线自动退出；仅预览模式；首页防垃圾帧心跳；预览低分辨率缓冲与浮层降帧；4K 下预览优先渲染（4K60 视频实测稳态 60fps、零 >20ms 长帧）。
 - 「12-17 下午闪屏修复」「12-19 交互改造」细节见 `memory/2026-12-17.md` 与源码注释。
 

@@ -52,8 +52,11 @@ public class Injector {
 
     // ---------------- 整机负载采样（root 才能读 /proc/stat 与 kgsl sysfs） ----------------
     // App 无权读这些节点，守护每秒采样后原子写入应用私有目录 files/perf.txt 供 HUD 显示。
+    static volatile File sharedDir;
+
     static void startPerf(final File dir) {
         if (dir == null) return;
+        sharedDir = dir;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -288,6 +291,12 @@ public class Injector {
             runAmAsync("/system/bin/am start --display 0 " + rest);
         } else if (cmd.equals("vd_clean") && p.length >= 2) {
             vdClean(Integer.parseInt(p[1]));
+        } else if (cmd.equals("vd_tasks") && p.length >= 2) {
+            queryVdTasks(Integer.parseInt(p[1]));
+        } else if (cmd.equals("vd_close") && p.length >= 3) {
+            closeVdApp(Integer.parseInt(p[1]), p[2]);
+        } else if (cmd.equals("vd_fs") && p.length >= 3) {
+            forceStopVdApp(Integer.parseInt(p[1]), p[2]);
         } else if (cmd.equals("tlist")) {
             taskList();
         } else if (cmd.equals("tmove") && p.length >= 3) {
@@ -599,6 +608,158 @@ public class Injector {
                 log("vd_clean err " + t);
             }
         }, "vd-clean").start();
+    }
+
+    // ---------------- v0.6 虚拟屏真实任务：查询 / 按应用关闭 / 强制停止 ----------------
+    // 系统最近任务只列默认显示屏，VD 内的任务必须由 root 守护反射 ATMS 获取；结果原子写入 App 私有目录 files/tasks.txt。
+    static java.util.List<?> tasksOnDisplay(Object svc, int vd) throws Exception {
+        java.lang.reflect.Method gt = null;
+        java.util.List<?> res = null;
+        for (java.lang.reflect.Method m : svc.getClass().getMethods()) {
+            if ("getAllRootTaskInfosOnDisplay".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                gt = m;
+                break;
+            }
+        }
+        if (gt != null) {
+            try {
+                Object r = gt.invoke(svc, vd);
+                if (r instanceof java.util.List) res = (java.util.List<?>) r;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (res == null) {
+            gt = findMethod(svc, "getTasks", 4);
+            if (gt != null) {
+                Object r = gt.invoke(svc, 200, false, false, vd);
+                if (r instanceof java.util.List) res = (java.util.List<?>) r;
+            }
+        }
+        return res == null ? new java.util.ArrayList<>() : res;
+    }
+
+    static android.content.ComponentName componentOfTask(Object t) {
+        String[] taskFields = {"topActivity", "baseActivity", "origActivity", "realActivity"};
+        for (String n : taskFields) {
+            Object v = fieldOf(t, n);
+            if (v instanceof android.content.ComponentName) return (android.content.ComponentName) v;
+        }
+        Object bi = fieldOf(t, "baseIntent");
+        if (bi instanceof android.content.Intent) {
+            android.content.ComponentName cn = ((android.content.Intent) bi).getComponent();
+            if (cn != null) return cn;
+        }
+        return null;
+    }
+
+    static void writeTasksSnapshot(int vd, java.util.List<?> res) {
+        File dir = sharedDir;
+        if (dir == null) dir = new File("/data/user/0/com.y700.probe/files");
+        StringBuilder sb = new StringBuilder();
+        sb.append("ok ").append(System.currentTimeMillis()).append(' ').append(vd).append('\n');
+        int n = 0;
+        if (res != null) {
+            for (Object t : res) {
+                int tid = taskIdOf(t);
+                android.content.ComponentName cn = componentOfTask(t);
+                if (tid <= 0 || cn == null) continue;
+                String pkg = cn.getPackageName();
+                String cls = cn.getClassName();
+                if (pkg == null || cls == null) continue;
+                if ("com.y700.probe".equals(pkg)) continue; // 自己的虚拟屏桌面不是可关闭的用户任务
+                sb.append("task ").append(tid).append(' ').append(pkg).append(' ').append(cls).append('\n');
+                n++;
+            }
+        }
+        sb.append("end ").append(n).append('\n');
+        File tmp = new File(dir, "tasks.tmp");
+        File out = new File(dir, "tasks.txt");
+        try (FileOutputStream fo = new FileOutputStream(tmp)) {
+            fo.write(sb.toString().getBytes("UTF-8"));
+            if (n == 0 && res != null && sb.indexOf("task ")<0) {
+                // keep header/end only
+            }
+        } catch (Throwable e) {
+            log("vd_tasks write tmp err " + e);
+            return;
+        }
+        tmp.setReadable(true, false);
+        if (!tmp.renameTo(out)) {
+            try (FileOutputStream fo = new FileOutputStream(out)) {
+                fo.write(sb.toString().getBytes("UTF-8"));
+            } catch (Throwable e) {
+                log("vd_tasks write err " + e);
+                return;
+            }
+            out.setReadable(true, false);
+            tmp.delete();
+        }
+        log("vd_tasks vd=" + vd + " count=" + n);
+    }
+
+    static void queryVdTasks(final int vd) {
+        if (vd <= 0) return;
+        new Thread(() -> {
+            try {
+                Object svc = atmService();
+                java.util.List<?> res = tasksOnDisplay(svc, vd);
+                writeTasksSnapshot(vd, res);
+            } catch (Throwable t) {
+                log("vd_tasks err " + t);
+                writeTasksSnapshot(vd, new java.util.ArrayList<>());
+            }
+        }, "vd-tasks").start();
+    }
+
+    /** 只移除该应用在指定虚拟屏上的任务（语义等同最近任务划走它），不 force-stop、不影响平板主屏同一应用。 */
+    static void closeVdApp(final int vd, final String pkg) {
+        if (vd <= 0 || pkg == null) return;
+        new Thread(() -> {
+            int removed = 0;
+            try {
+                Object svc = atmService();
+                java.util.List<?> res = tasksOnDisplay(svc, vd);
+                java.lang.reflect.Method rm = findMethod(svc, "removeTask", 1);
+                if (rm == null) {
+                    log("vd_close no removeTask");
+                    return;
+                }
+                for (Object t : res) {
+                    android.content.ComponentName cn = componentOfTask(t);
+                    if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                    int tid = taskIdOf(t);
+                    if (tid <= 0) continue;
+                    try {
+                        rm.invoke(svc, tid);
+                        removed++;
+                        log("vd_close removed task=" + tid + " pkg=" + pkg);
+                    } catch (Throwable e) {
+                        log("vd_close remove err task=" + tid + " " + e);
+                    }
+                }
+                Thread.sleep(700);
+                writeTasksSnapshot(vd, tasksOnDisplay(svc, vd));
+            } catch (Throwable t) {
+                log("vd_close err " + t);
+            }
+            log("vd_close done vd=" + vd + " pkg=" + pkg + " removed=" + removed);
+        }, "vd-close").start();
+    }
+
+    /** 仅用于应用卡死的兜底：会停止整个包（所有显示、后台服务），不是日常关闭按钮。 */
+    static void forceStopVdApp(final int vd, final String pkg) {
+        if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+")) return;
+        log("vd_fs force-stop " + pkg + " vd=" + vd);
+        runAmAsync("/system/bin/am force-stop " + pkg);
+        new Thread(() -> {
+            try {
+                Thread.sleep(650);
+                Object svc = atmService();
+                writeTasksSnapshot(vd, tasksOnDisplay(svc, vd));
+            } catch (Throwable t) {
+                log("vd_fs snapshot err " + t);
+            }
+        }, "vd-fs-sync").start();
     }
 
     static int taskIdOf(Object t) {

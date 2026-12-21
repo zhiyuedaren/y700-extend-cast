@@ -624,8 +624,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
-        public void onPinChanged(String label, boolean pinned) {
-            toast(pinned ? ("已固定到首页：" + label) : ("已从首页移除：" + label));
+        public int getVdId() {
+            return casting ? vdId : -1;
         }
     };
 
@@ -948,6 +948,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     public void onBackPressed() {
         if (panel.getVisibility() == View.VISIBLE) {
             panel.setVisibility(View.GONE);
+            updatePreviewPaused();
             return;
         }
         if (casting) {
