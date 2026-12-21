@@ -202,7 +202,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resolutionIdx = prefs.getInt("res", 0);
-        inputMode = prefs.getInt("input", 0);
+        // 触控板模式及入口已移除：恒定直接触控，并把旧的 input=1 偏好归零
+        inputMode = 0;
+        if (prefs.getInt("input", 0) != 0) prefs.edit().putInt("input", 0).apply();
         keepAwake = prefs.getBoolean("keep_awake", true);
         uiReversed = prefs.getBoolean("ui_reverse", false);
         applyUiOrientation();
@@ -358,13 +360,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
-        public void onInputMode() {
-            inputMode = inputMode == 0 ? 1 : 0;
-            prefs.edit().putInt("input", inputMode).apply();
-            refreshHome();
-        }
-
-        @Override
         public void onKeepAwake() {
             keepAwake = !keepAwake;
             prefs.edit().putBoolean("keep_awake", keepAwake).apply();
@@ -425,7 +420,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             extId = "Display " + ext.getDisplayId();
             extLine1 = me.widthPixels + " × " + me.heightPixels + " · " + Math.round(hz) + "Hz · 已就绪";
         }
-        home.update(resolutionIdx, inputMode, keepAwake, ext != null, Bridge.isConnected(),
+        home.update(resolutionIdx, keepAwake, ext != null, Bridge.isConnected(),
                 mainRes, mainDpi, extTitle, extId, extLine1);
     }
 
@@ -603,7 +598,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             memUsed = Math.max(0, mi.totalMem - mi.availMem);
         } catch (Throwable ignored) {
         }
-        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
+        chrome.setState(out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
                 Perf.bypass, memUsed, memTotal);
     }
 
@@ -626,7 +621,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     @Override
     public void onLog(String msg) {
         Log.i(TAG, msg);
-        if (msg != null && msg.startsWith("VD ready")) updateChrome();
+        // Mirror.log 可能来自 glmirror 线程；View.invalidate 必须在主线程，否则 ViewRootImpl 拒绝刷新导致底栏不绘制。
+        if (msg != null && msg.startsWith("VD ready")) h.post(this::updateChrome);
     }
 
     // ---------------- 控制条 ----------------
@@ -656,24 +652,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         @Override
         public void onRotateUi() {
             toggleUiOrientation();
-        }
-
-        @Override
-        public void onToggleInput() {
-            inputMode = inputMode == 0 ? 1 : 0;
-            prefs.edit().putInt("input", inputMode).apply();
-            if (inputMode == 1) {
-                initCursor();
-                cursorView.setVisibility(View.VISIBLE);
-                float[] p0 = pxFromVd(0);
-                cursorView.setPos(p0[0], p0[1]);
-                toast("触控板模式：拖动移动指针，轻点=点击，双指上下滚动");
-            } else {
-                cursorView.setVisibility(View.GONE);
-                cursorView.clear();
-                toast("直接触控模式");
-            }
-            updateChrome();
         }
 
         @Override

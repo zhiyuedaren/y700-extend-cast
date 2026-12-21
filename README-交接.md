@@ -88,8 +88,10 @@
 日志：`Y700Injector`（logcat）、`/data/local/tmp/y700inj.log`；App 侧 tag `Y700Probe`、`Y700Pad`、`Y700Desk`、`Y700Bridge`、`Y700Panel` 等。
 
 **整机负载采样（root → App）**：App 自身无权读 `/proc/stat` 和 kgsl sysfs，由 `Injector` 的 `y700-perf` 线程每秒采样，原子写入应用私有目录 `/data/user/0/com.y700.probe/files/perf.txt`（`gpu=<整数或-1> cpu=<整数或-1> bypass=<1开启/0未开启/-1未知> t=<毫秒时间戳>`，mode 644）。`Perf.java` 在 `updateChrome()` 每秒读取并校验时间戳（超过 5 秒视为无效显示 `--`）。当前设备 GPU 取自 `/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage`（指数平滑），CPU 取自 `/proc/stat` 相邻两次空闲/总时间差；实测 4K 视频预览时 GPU≈53%、CPU≈24%。`bypass` 由守护每秒执行 `dumpsys zuibattery` 解析 `Battery bypass status:`（App UID 直接读 `/sys/class/power_supply/*` 被 SELinux 拒绝，故走 root），只读不修改旁路开关。该文件只读展示，不参与控制。
-  
-**CastChrome 两行遥测面板（v0.6 2026-12-21）**：底部控制台中间 x424..1176、y910..994 改为圆角半透明面板：上排左起 `输出 3840×2160 + 60Hz`、`帧率 xx.x fps`（≥59.5 青玉绿+圆点）、右侧 `旁路充电` 徽标（`已开启` 青玉高亮 / `未开启` 中性灰 / `检测中`）；下排四等分 `渲染 ms`、`GPU %`、`CPU %`、`内存 已用/总量GB`，各带 4px 细条。内存由 `MainActivity.updateChrome()` 的 `ActivityManager.MemoryInfo` 计算 `totalMem - availMem`（GiB，总量为系统可用总内存，约10.9GB而非标称12GB）；所有观测只读，未新增控制按钮，原有导航/翻转/触控/断开按钮与触摸区域不变。
+
+**CastChrome 两行遥测面板（v0.6 2026-12-21）**：底部控制台中间 x424..1176、y910..994 改为圆角半透明面板：上排左起 `输出 3840×2160 + 60Hz`、`帧率 xx.x fps`（≥59.5 青玉绿+圆点）、右侧 `旁路充电` 徽标（`已开启` 青玉高亮 / `未开启` 中性灰 / `检测中`）；下排四等分 `渲染 ms`、`GPU %`、`CPU %`、`内存 已用/总量GB`，各带 4px 细条。内存由 `MainActivity.updateChrome()` 的 `ActivityManager.MemoryInfo` 计算 `totalMem - availMem`（GiB，总量为系统可用总内存，约10.9GB而非标称12GB）；所有观测只读。`MainActivity.onLog()` 中 `VD ready` 触发的 `updateChrome()` 已改为 `h.post` 主线程执行，避免 GL 线程跨线程 `invalidate` 被 ViewRootImpl 拒绝导致底栏不绘制。
+
+**触控板模式已移除（v0.6 2026-12-21）**：`CastChrome` 删除“触控板”按钮、`onToggleInput` 监听与 `trackpad` 状态，右侧仅剩 `翻转界面(104×78) / 直接触控(124×78，恒高亮且点击不再切换) / 断开(104×78)`，间距12，位于 x1216..1572；`HomeView` 删除“输入方式”设置行及 `onInputMode/rInput`，设置卡高度292→244，“投送时会发生什么”第3条改为拔线仅暂停电视输出、播放继续。`MainActivity` 启动时强制 `inputMode=0` 并把旧 `y700.input=1` 归零；遗留触控板注入分支不可达。实测首页 OCR 只有逻辑密度与屏幕常亮两行，底栏 OCR 仅翻转界面/直接触控/断开，新翻转按钮中心点击可正常 1↔3 旋转且无 ViewRootImpl/CastChrome 跨线程异常。
 
 **调试广播**（`MainActivity.dbgReceiver`，adb 可远程切换）：
 ```

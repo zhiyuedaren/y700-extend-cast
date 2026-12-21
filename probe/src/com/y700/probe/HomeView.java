@@ -16,14 +16,12 @@ public class HomeView extends View {
     public interface Listener {
         void onStart();
         void onResolution(int idx);
-        void onInputMode();
         void onKeepAwake();
         void onRotateUi();
     }
 
     Listener listener;
     int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
-    int inputMode = 0;          // 0 = 直接触控, 1 = 触控板
     boolean keepAwake = true;
     boolean externalConnected = false;
     boolean rootOk = false;
@@ -39,7 +37,7 @@ public class HomeView extends View {
     // 全屏渐变只创建一次：每次 onDraw 新建 shader 会让整屏重绘变重。
     Paint pBoard, pGlow, pGlow2, pMark, pStartGradient;
     final RectF rRes0 = new RectF(), rRes1 = new RectF(), rRes2 = new RectF(),
-            rInput = new RectF(), rAwake = new RectF(), rStart = new RectF(), rRotate = new RectF();
+            rAwake = new RectF(), rStart = new RectF(), rRotate = new RectF();
 
     void initPaints() {
         if (pBoard != null) return;
@@ -71,12 +69,12 @@ public class HomeView extends View {
         return a == null ? b == null : a.equals(b);
     }
 
-    public void update(int resIdx, int inputMode, boolean keepAwake, boolean ext, boolean root,
+    public void update(int resIdx, boolean keepAwake, boolean ext, boolean root,
                        String mainRes, String mainDpi, String extTitle, String extIdText,
                        String extLine1) {
         // 首页定时器每 1.5 秒会调一次；内容没变就不要重绘整屏。
         // 全屏自绘 View 反复 invalidate 会在外接屏接入时造成可见闪帧。
-        if (resIdx == resolutionIdx && inputMode == this.inputMode
+        if (resIdx == resolutionIdx
                 && keepAwake == this.keepAwake && ext == externalConnected
                 && root == rootOk
                 && same(mainRes, this.mainRes) && same(mainDpi, this.mainDpi)
@@ -85,7 +83,6 @@ public class HomeView extends View {
             return;
         }
         this.resolutionIdx = resIdx;
-        this.inputMode = inputMode;
         this.keepAwake = keepAwake;
         this.externalConnected = ext;
         this.rootOk = root;
@@ -262,7 +259,7 @@ public class HomeView extends View {
         float rx0 = 603, rw = 449;
 
         // 设置卡片
-        float sh = 292;
+        float sh = 244;
         U.card(canvas, rx0, 96, rw, sh, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("投送设置", rx0 + 18, 96 + 28, U.text(12f, U.DIM, U.SANS));
         TextPaint tiny = U.text(10f, U.DIM2, U.SANS);
@@ -284,15 +281,11 @@ public class HomeView extends View {
         // row1 逻辑密度
         drawRow(canvas, rx0 + 18, rowY, rw - 36, rowH, "逻辑密度", "按 16:9 标准换算，App 正常排版",
                 resolutionIdx == 0 ? "320 dpi" : (resolutionIdx == 1 ? "240 dpi" : "480 dpi"));
-        // row2 输入方式
-        rInput.set(rx0 + 18, rowY + rowH, rx0 + rw - 18, rowY + rowH * 2);
-        drawRow(canvas, rx0 + 18, rowY + rowH, rw - 36, rowH, "输入方式", "在平板预览上直接点，也可切触控板",
-                inputMode == 0 ? "直接触控" : "触控板");
-        // row3 屏幕常亮
-        rAwake.set(rx0 + 18, rowY + rowH * 2, rx0 + rw - 18, rowY + rowH * 3);
-        drawRow(canvas, rx0 + 18, rowY + rowH * 2, rw - 36, rowH, "投送时屏幕常亮", "锁屏 / 息屏自动退出投送", null);
+        // row2 屏幕常亮（触控板入口已移除：平板预览始终直接触控）
+        rAwake.set(rx0 + 18, rowY + rowH, rx0 + rw - 18, rowY + rowH * 2);
+        drawRow(canvas, rx0 + 18, rowY + rowH, rw - 36, rowH, "投送时屏幕常亮", "锁屏 / 息屏自动退出投送", null);
         float sw = 34, shh = 19;
-        float swX = rx0 + rw - 18 - sw, swY = rowY + rowH * 2 + (rowH - shh) / 2f;
+        float swX = rx0 + rw - 18 - sw, swY = rowY + rowH + (rowH - shh) / 2f;
         if (keepAwake) {
             U.rr(canvas, swX, swY, sw, shh, 9.5f, U.fill(0x384ADEA8));
             U.rr(canvas, swX, swY, sw, shh, 9.5f, U.stroke(0x994ADEA8, 1f));
@@ -315,7 +308,7 @@ public class HomeView extends View {
         String[][] steps = {
                 {"1", "外接显示器：16:9 原生排版，满屏、不变形、不裁切。"},
                 {"2", "平板：全屏显示外接画面预览，直接点 / 滑就是操作外接。"},
-                {"3", "断开 / 拔线 / 锁屏：立即退出，平板回到原样，无任何残留。"}
+                {"3", "断开或锁屏会退出投送；拔线仅暂停电视输出，预览与播放继续，回插自动续投。"}
         };
         float sy = ey + 46;
         for (String[] st : steps) {
@@ -420,10 +413,6 @@ public class HomeView extends View {
             }
             if (rRes2.contains(x, y)) {
                 if (listener != null) listener.onResolution(2);
-                return true;
-            }
-            if (rInput.contains(x, y)) {
-                if (listener != null) listener.onInputMode();
                 return true;
             }
             if (rAwake.contains(x, y)) {

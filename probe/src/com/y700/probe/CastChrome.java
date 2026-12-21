@@ -18,8 +18,8 @@ import java.util.Locale;
  *  - y=0..900（1600×900，严格 16:9）是视频区域：本 View 不在该区域画任何东西，也不消费触摸。
  *  - y=900..1002（对应真机 194px 高）是整块石墨底控制台，只有一行，全部垂直居中：
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
- *      中间：输出分辨率+刷新率 / 实时帧率 / 渲染负载 / GPU / CPU，横向排开
- *      右侧：直接触控 / 触控板 / 断开 三个大号圆角按钮（108×78、92×78、92×78）
+ *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
+ *      右侧：翻转界面 / 直接触控（唯一输入方式）/ 断开 三个大号圆角按钮（104/124/104×78）；触控板入口已移除
  * 电视端不经过本 View，保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
@@ -29,7 +29,6 @@ public class CastChrome extends View {
         void onRecents();
         void onApps();
         void onRotateUi();
-        void onToggleInput();
         void onDisconnect();
     }
 
@@ -43,7 +42,6 @@ public class CastChrome extends View {
     static final int DANGER_TEXT = 0xFFFF9B95;
 
     Listener listener;
-    boolean trackpad;
     String outRes = "3840×2160";
     String outUnit = "60Hz";
     float fps = 0f;
@@ -60,12 +58,10 @@ public class CastChrome extends View {
     final RectF rDisc = new RectF();
     final RectF rRotate = new RectF();
     final RectF rBtnDirect = new RectF();
-    final RectF rBtnTouch = new RectF();
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
 
     final String[] navLabels = {"返回", "主页", "多任务", "应用"};
     final String directLabel = "直接触控";
-    final String touchLabel = "触控板";
 
     public CastChrome(Context c) {
         super(c);
@@ -80,14 +76,12 @@ public class CastChrome extends View {
         return a == null ? b != null : !a.equals(b);
     }
 
-    public void setState(boolean trackpad, String outRes, String outUnit, float fps, float renderMs,
+    public void setState(String outRes, String outUnit, float fps, float renderMs,
                          int gpu, int cpu, int bypass, long memUsed, long memTotal) {
-        boolean ch = this.trackpad != trackpad
-                || this.fps != fps || this.renderMs != renderMs || this.gpu != gpu || this.cpu != cpu
+        boolean ch = this.fps != fps || this.renderMs != renderMs || this.gpu != gpu || this.cpu != cpu
                 || this.bypass != bypass || this.memUsed != memUsed || this.memTotal != memTotal;
         if (outRes != null && changed(this.outRes, outRes)) { this.outRes = outRes; ch = true; }
         if (outUnit != null && changed(this.outUnit, outUnit)) { this.outUnit = outUnit; ch = true; }
-        this.trackpad = trackpad;
         this.fps = fps;
         this.renderMs = renderMs;
         this.gpu = gpu;
@@ -124,12 +118,12 @@ public class CastChrome extends View {
             x += 90f + gap;
         }
 
+        // 触控板入口已移除：右侧只保留 翻转界面 / 直接触控 / 断开，三颗按钮加宽、间距更舒展
+        float gap3 = 12f;
         float right = DW - 28f;
-        rDisc.set(right - 88f, top, right, top + h);
-        rBtnTouch.set(rDisc.left - gap - 88f, top, rDisc.left - gap, top + h);
-        rBtnDirect.set(rBtnTouch.left - gap - 100f, top, rBtnTouch.left - gap, top + h);
-        // 平板宿主 UI 翻转按钮：仅旋转平板界面，不改变电视/虚拟屏
-        rRotate.set(rBtnDirect.left - gap - 88f, top, rBtnDirect.left - gap, top + h);
+        rDisc.set(right - 104f, top, right, top + h);
+        rBtnDirect.set(rDisc.left - gap3 - 124f, top, rDisc.left - gap3, top + h);
+        rRotate.set(rBtnDirect.left - gap3 - 104f, top, rBtnDirect.left - gap3, top + h);
     }
 
     void bar(Canvas c, float x, float y, float w, float pct, int color) {
@@ -195,9 +189,8 @@ public class CastChrome extends View {
             lt.setTextAlign(Paint.Align.LEFT);
         }
 
-        // 右侧三个独立按钮：直接触控 / 触控板 / 断开
-        drawModeButton(c, rBtnDirect, directLabel, true, !trackpad, pressed == 4);
-        drawModeButton(c, rBtnTouch, touchLabel, false, trackpad, pressed == 5);
+        // 右侧：直接触控（唯一输入方式，恒高亮）/ 翻转界面 / 断开
+        drawModeButton(c, rBtnDirect, directLabel, true, true, pressed == 4);
 
         // 翻转界面（手动切换横屏朝向）
         RectF rr = rRotate;
@@ -337,7 +330,6 @@ public class CastChrome extends View {
     int hit(float x, float y) {
         for (int i = 0; i < 4; i++) if (rNav[i].contains(x, y)) return i;
         if (rBtnDirect.contains(x, y)) return 4;
-        if (rBtnTouch.contains(x, y)) return 5;
         if (rDisc.contains(x, y)) return 6;
         if (rRotate.contains(x, y)) return 7;
         return -1;
@@ -354,8 +346,7 @@ public class CastChrome extends View {
             case 1: listener.onHome(); break;
             case 2: listener.onRecents(); break;
             case 3: listener.onApps(); break;
-            case 4: if (trackpad) listener.onToggleInput(); break;
-            case 5: if (!trackpad) listener.onToggleInput(); break;
+            case 4: break; // 只有直接触控模式，点击不再切换
             case 6: listener.onDisconnect(); break;
             case 7: listener.onRotateUi(); break;
             default: break;
