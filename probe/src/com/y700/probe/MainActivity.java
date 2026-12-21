@@ -36,7 +36,7 @@ import java.util.Locale;
 /**
  * Y700 16:9 扩展投送 —— 正式版主界面：
  *  - 主界面（HomeView）：外接状态 / 分辨率选择 / 开始 / 兼容镜像
- *  - 投送中：16:9 虚拟屏 GL 同帧输出到电视与平板预览 + 多指触控回传 + 控制条 + 内置键盘 + 应用面板
+ *  - 投送中：16:9 虚拟屏 GL 同帧输出到电视与平板预览 + 多指触控回传 + 控制条 + 应用面板；文字输入用虚拟屏上的系统输入法
  *  - 兼容镜像兜底（wm size）15 秒自动回滚
  */
 public class MainActivity extends Activity implements Mirror.Listener, DisplayManager.DisplayListener {
@@ -52,7 +52,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     SurfaceView previewSv;
     CursorView cursorView;
     CastChrome chrome;
-    KbdView kbd;
     AppPanel panel;
 
     Mirror mirror;
@@ -306,13 +305,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 预览区避开底部控制条：把投送窗口完整留在控制条上方，按钮才不会被遮住
         castRoot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> reserveChromeSpace());
 
-        kbd = new KbdView(this);
-        kbd.setListener(() -> toggleKeyboard(false));
-        kbd.setVisibility(View.GONE);
-        FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(-1, (int) (285 * getResources().getDisplayMetrics().density));
-        klp.gravity = Gravity.BOTTOM;
-        castRoot.addView(kbd, klp);
-
         panel = new AppPanel(this);
         panel.setListener(panelListener);
         panel.setVisibility(View.GONE);
@@ -398,10 +390,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         tvReady = false;
         tvSurface = null;
         vdId = -1;
-        kbd.setVisibility(View.GONE);
         panel.setVisibility(View.GONE);
         cursorView.clear();
-        chrome.setState(false, inputMode == 1, "正在准备虚拟屏…", "平板主屏未改动");
+        chrome.setState(inputMode == 1, "正在准备虚拟屏…", "平板主屏未改动");
         home.setVisibility(View.GONE);
         castRoot.setVisibility(View.VISIBLE);
         hideSystemBars();
@@ -453,14 +444,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
         h.removeCallbacks(castTick);
-        kbd.setVisibility(View.GONE);
         panel.setVisibility(View.GONE);
         cursorView.clear();
         cursorView.setVisibility(View.GONE);
         final int oldVd = vdId;
         if (oldVd > 0) Bridge.send("vd_clean " + oldVd);
         Bridge.send("id -1");
-        Bridge.send("ime_off");
         Mirror m = mirror;
         mirror = null;
         if (m != null) {
@@ -513,7 +502,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         DisplayMetrics m0 = new DisplayMetrics();
         d0.getRealMetrics(m0);
         String chip = "平板主屏 " + m0.widthPixels + "×" + m0.heightPixels + " · 未改动";
-        chrome.setState(kbd.getVisibility() == View.VISIBLE, inputMode == 1, info, chip);
+        chrome.setState(inputMode == 1, info, chip);
     }
 
     // ---------------- Mirror.Listener ----------------
@@ -524,7 +513,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             VdGuard.setVdId(id);
             log("VD_READY id=" + id);
             Bridge.send("id " + id);
-            Bridge.send("ime_on");
+            // 不改系统默认输入法：虚拟屏的输入框会直接弹出用户当前的输入法（微信 / ZUI 自带等）
             updateChrome();
             h.postDelayed(() -> {
                 if (casting) Bridge.send("am -n com.y700.probe/.DeskActivity");
@@ -552,19 +541,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onRecents() {
-            toggleKeyboard(false);
             panel.open(1);
             updatePreviewPaused();
         }
 
         @Override
-        public void onKeyboard() {
-            toggleKeyboard(kbd.getVisibility() != View.VISIBLE);
-        }
-
-        @Override
         public void onApps() {
-            toggleKeyboard(false);
             panel.open(0);
             updatePreviewPaused();
         }
@@ -593,22 +575,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
     };
 
-    void toggleKeyboard(boolean show) {
-        if (show) {
-            panel.setVisibility(View.GONE);
-            kbd.setVisibility(View.VISIBLE);
-            kbd.bringToFront();
-        } else {
-            kbd.setVisibility(View.GONE);
-        }
-        updatePreviewPaused();
-        updateChrome();
-    }
-
-    /** 我们自己的浮层（应用面板/键盘）打开时，平板预览降到低帧率，把 GPU 让给 UI。 */
+    /** 我们自己的浮层（应用面板）打开时，平板预览降到低帧率，把 GPU 让给 UI。 */
     void updatePreviewPaused() {
-        boolean overlay = panel.getVisibility() == View.VISIBLE
-                || kbd.getVisibility() == View.VISIBLE;
+        boolean overlay = panel.getVisibility() == View.VISIBLE;
         if (mirror != null) mirror.setPreviewInterval(overlay ? 6 : 1);
     }
 
@@ -955,10 +924,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             panel.setVisibility(View.GONE);
             return;
         }
-        if (kbd.getVisibility() == View.VISIBLE) {
-            toggleKeyboard(false);
-            return;
-        }
         if (casting) {
             stopCasting("已断开扩展投送");
             return;
@@ -990,7 +955,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             mirror.stop();
             mirror = null;
         }
-        if (casting) Bridge.send("ime_off");
         if (tvPres != null) {
             try {
                 tvPres.dismiss();

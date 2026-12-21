@@ -4,10 +4,10 @@
 
 ## 项目速览
 - 联想拯救者 Y700 四代（Android 15，KernelSU root）USB-C DP Alt Mode「扩展投送」：
-  App（`com.y700.probe`）→ root 守护进程 `Injector` 经 `y700vd` Binder 创建**受信任虚拟屏**（`TRUSTED | PUBLIC | OWN_CONTENT_ONLY`）→ App 全屏跑在 VD → `Mirror.java` 同帧画到电视 `Presentation`（满屏 16:9）+ 平板预览（缓冲 1600×912）→ 预览触控/触控板/键盘写 FIFO → 守护进程注入回 VD。
+  App（`com.y700.probe`）→ root 守护进程 `Injector` 经 `y700vd` Binder 创建**受信任虚拟屏**（`TRUSTED | PUBLIC | OWN_CONTENT_ONLY`）→ App 全屏跑在 VD → `Mirror.java` 同帧画到电视 `Presentation`（满屏 16:9）+ 平板预览（缓冲 1600×912）→ 预览触控/触控板写 FIFO → 守护进程注入回 VD；文字输入用虚拟屏内的系统输入法（微信/ZUI 自带），App 不改默认输入法。
 - **主屏 3040×1904@440 一律不改**（`wm size/density` 的「兼容镜像」方案已整体移除；`service.sh` 开机 reset 只是兜底清理）。
 - 源码：`probe/src/com/y700/probe/*.java`（18 个文件，无 Gradle，手写构建）；模块/守护：`module/y700ext/`；设计/原型：`docs/`、`ui/`（12-16 的稿，部分已过时）。
-- 常见入口：`MainActivity.java`（主页+投送容器、DEBUG 广播、auto 自动投送）、`HomeView.java`（首页）、`Mirror.java`（渲染+建 VD）、`VdBridge/VdReceiver/VdGuard`（Binder 交接与 VD 守卫）、`Injector.java`（FIFO 协议/注入/IME 切换）、`AppPanel.java`（应用抽屉+最近任务）、`DeskActivity.java`/`DeskPins.java`（VD 桌面+固定列表）、`KbdView.java`（内置键盘）、`CastChrome.java`（控制条）。
+- 常见入口：`MainActivity.java`（主页+投送容器、DEBUG 广播、auto 自动投送）、`HomeView.java`（首页）、`Mirror.java`（渲染+建 VD）、`VdBridge/VdReceiver/VdGuard`（Binder 交接与 VD 守卫）、`Injector.java`（FIFO 协议/注入/旧版 IME 备份清理）、`AppPanel.java`（应用抽屉+最近任务）、`DeskActivity.java`/`DeskPins.java`（VD 桌面+固定列表）、`KbdView.java`（旧自绘键盘，已停用未挂载）、`CastChrome.java`（底部 6 按钮控制条）。
 - 关键设置：`SharedPreferences("y700")`：`res`（分辨率 0/1/2）、`input`（0 直接触控/1 触控板）、`keep_awake`、`desk_pins`、`recents`。
 - 原理图：`vd_principle_diagram.png` + `draw_vd_diagram.py`（改文字重跑即可）。
 
@@ -54,7 +54,7 @@
 ## 已知坑（速查，详见 README 第 7 节）
 - 启动 VD 上 Activity 必须 `--display <vd> --windowingMode 1`；`--es` 传字符串，`--ez` 只传布尔。
 - VD 只能由 root 守护进程创建并带 `TRUSTED | PUBLIC | OWN_CONTENT_ONLY`；不受信任的 VD 会把第三方 App 内 `startActivity` 丢回主屏，缺 `OWN_CONTENT_ONLY` 会鬼影。
-- 投送期守护进程切 `LatinIME` 才能正常注入文字；退出/守护重启必须恢复原输入法（备份 `/data/local/tmp/y700_ime_backup`）。
+- 投送期间**不要**切系统默认输入法/不要自动发 `ime_on`：保留用户的微信或 ZUI 自带输入法，VD 输入框弹出的系统键盘由预览触摸操作；旧版备份 `/data/local/tmp/y700_ime_backup` 由守护在 FIFO 关闭/重启时恢复清理。
 - 同步注入在无焦点窗口阻塞 5 秒：触控默认 `tprof 2`；键盘 `injSmart` 慢则 2 秒异步。
 - 预览在浮层打开时只能降帧不能停；首页插外接屏静止必须有心跳无效区（`MainActivity.beat`），否则闪垃圾帧。
 - 设备：`adb shell "su 0 -c '...'"`；Bash 调 adb 先 `export MSYS_NO_PATHCONV=1`。

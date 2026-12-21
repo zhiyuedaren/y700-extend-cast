@@ -11,7 +11,7 @@
 
 1. 用户的目标、已确认的需求与设计取舍在本文第 1～2 节，**不要重新问一遍已经定下来的事**。
 2. 当前代码能编译、能跑：2026-12-21 用 `D:\dev\tools` 工具链重新构建通过（`BUILD_OK`，build-tools 35.0.0）。
-3. 历史阻塞 bug「内置键盘文字只进第一个字符」**已解决**：投送期间守护进程把系统输入法临时切到 AOSP LatinIME（原输入法备份到设备 `/data/local/tmp/y700_ime_backup`，断开投送 / 守护进程重启时恢复），实测 `txt` / `key` 注入正常。详见 2 节与 7 节坑位 12、13。
+3. **输入法（2026-12-21 改版）**：投送期间**不再修改系统默认输入法**，不再自动切 LatinIME；虚拟屏里的输入框会直接弹出用户当前的系统输入法（实测微信输入法、ZUI 自带输入法均可输入），预览同步显示并用触摸操作。底部自绘键盘按钮已移除，`KbdView.java` 仅作为未挂载的旧方案保留。详见 2 节与 7 节坑位 12。
 4. 构建工具链统一在 `D:\dev\tools`（JDK17 + Android SDK + adb，各项目共用，已配用户环境变量与 PATH，见第 4 节）；签名密钥 `.tools/debug.keystore` 随仓库附带，保持签名一致，可直接 `install -r` 覆盖安装。
 5. 与用户的协作约定：**每 ≤10 分钟汇报一次进度**；**保持平板常亮**（息屏会触发退出投送）；用户常不在电脑前，验证画面用 `adb exec-out screencap` 或 `python tools/eyes.py`（见第 5 节）。
 6. **文档时点提醒**：`docs/设计文档-v0.3.md` 是 12-16 的设计稿，部分已被实现取代（「兼容镜像 / 改分辨率」整个方案已移除；虚拟屏改为由 root 守护进程创建的受信任虚拟屏；首页只保留「开始扩展投送」）。**以本文件与源码为准**；`ui/mockup-v0.3.html` 也只是早期原型。
@@ -33,14 +33,14 @@
   - 守护进程用 `ServiceManager.addService("y700vd", binder)` 注册自定义 Binder：`code 1` = 创建 VD（入参 App 的 `Surface`、w、h、dpi，返回 displayId），`code 2` = 释放 VD。
   - App 侧 `VdBridge` 负责等待/调用该 Binder；守护进程通过广播 `com.y700.probe.HANDOVER`（`VdReceiver`）把 Binder 交到 App 进程（App 直接 `getService` 被 hidden API 拦，`ContentProvider.call` 通道也被系统拒——`VdProvider.java` 是早期尝试，**未在 Manifest 注册、已弃用**）。App 投送前发 `need_binder` 触发交接。
 - **分辨率**：可选 2560×1440@320 dpi（默认）、1920×1080@240、3840×2160@480（`resolutionIdx` 0/1/2，存 `SharedPreferences("y700")` 的 `res`）。
-- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×912** 交给合成器放大（省 GPU）；打开应用面板/键盘时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。
+- **同帧双路渲染**：`Mirror.java` 用 EGL/GLES 把 VD 的 `SurfaceTexture` 同帧画到（a）电视上的 `TvPresentation`（`Presentation` 内的 `SurfaceView`，全屏 16:9）、（b）平板预览 `SurfaceView`。纯 GPU 合成，不抓屏/转码。预览缓冲固定 **1600×912** 交给合成器放大（省 GPU）；打开应用面板时 `setPreviewInterval(6)` 把预览降到 1/6 帧率（**不能直接停**，停了会触发静止垃圾帧）。每帧**先提交预览、再渲染电视**，`glmirror` 线程为显示优先级，避免电视端 `eglSwapBuffers` 等 VSYNC 拖住预览；每秒日志输出逐帧统计（`fps= n= ivAvg= p50= p95= max= >20ms= >34ms= qAvg= qMax= tvAvg= tvMax= tvSwapAvg= tvSwapMax= pvAvg= pvMax= pvSwapAvg= pvSwapMax=`），4K 电视实测稳态 60fps、无 >20ms 长帧。
 - **把 App 全屏启动到 VD**：守护进程执行 `am start --display <vdId> --windowingMode 1 ...`（投送开始后自动启动 `DeskActivity` 作为 VD 桌面）。
 - **输入回传**：App 把预览坐标按比例映射为 VD 坐标，写入私有 FIFO `/data/user/0/com.y700.probe/files/inj.fifo`（`Bridge`；App 创建，root `ksu` 域可读），守护进程读取后反射 `InputManagerGlobal.injectInputEvent(ev, mode)` 并 `setDisplayId(vd)` 注入。
   - 直接触控：多指 `mt`；MOVE 事件每 vsync 合并一次再发（`coalesceMove`，可用 DEBUG 广播关）。
   - 触控板模式：`mm` 悬停 / `mc` 点击 / `ms` 滚动，`CursorView` 画指针。
   - 触控时延画像 `tprof`：`0` 同步+原始时间；`1` 异步+原始时间；`2` 异步+事件时间取注入时刻（**默认**）；`3` DOWN/UP 同步、MOVE 异步+注入时刻。默认异步的原因：同步注入在目标窗口无输入焦点时会阻塞 5 秒，把 DOWN→UP 间隔拉长，WebView 会判成长按并发 `ACTION_CANCEL`。
-  - 键盘：`key <keycode> [meta]` 与 `txt <base64>` 走 `injSmart()`——默认同步注入（保证顺序与送达），单次耗时 >400ms 说明 VD 窗口还没焦点，接下来 2 秒自动降级为异步，避免每键卡 5 秒。
-  - **输入法切换**：ZUI 默认的微信输入法（手写 HLD 服务）会吞掉 VD 上注入键事件的 `ACTION_DOWN`，导致 EditText 收不到字符。投送就绪时 App 发 `ime_on`，守护进程把 `default_input_method` 切到 `com.android.inputmethod.latin/.LatinIME`，原值备份到 `/data/local/tmp/y700_ime_backup`；`stopCasting` 发 `ime_off`、FIFO 关闭时也会 `imeOff()`、守护进程启动时 `imeRecoverLeftover()` 兜底恢复。实测切到 LatinIME 后 `txt` / `key` 全部正常。
+  - 按键：`key <keycode> [meta]`（控制条返回等）与旧内置键盘的 `txt <base64>` 走 `injSmart()`——默认同步注入（保证顺序与送达），单次耗时 >400ms 说明 VD 窗口还没焦点，接下来 2 秒自动降级为异步，避免每键卡 5 秒。`txt` 仅支持 ASCII，正常界面已不再发送。
+  - **输入法（当前策略）**：投送启动/退出都不改 `default_input_method`，用户选定的微信输入法或 ZUI 自带输入法保持为默认；VD 上的 EditText 获得焦点后由系统输入法弹出键盘，预览回显、触摸注入即可输入中文/候选。旧版 App 会自动发 `ime_on` 切 LatinIME（微信输入法的 HLD 服务会吞掉守护进程合成的 `txt/key` 按键注入，故当时自绘键盘只能配 LatinIME）；该自动切换已删除，守护里的 `ime_on/ime_off` 仅留作调试命令，FIFO 关闭/守护启动仍会清理旧版本遗留的备份 `/data/local/tmp/y700_ime_backup`。
 - **虚拟屏守卫 `VdGuard`**：VD 销毁后系统会把其上的 Task 挪回 display 0（表现为 DeskActivity/PadTestActivity 盖住平板）。运行在 VD 上的 Activity 注册显示监听，一旦发现自己在 display 0 就 `finishAndRemoveTask()`。断开投送时 `MainActivity.stopCasting` 先发 `vd_clean <vd>` 让守护进程移除该 display 上全部 task，350ms 后 `Mirror.stop()` 释放 VD，再 `ime_off`。
 - **退出条件**：控制条「断开」、Back 键、外接显示器拔出（`onDisplayRemoved`）、息屏（`ACTION_SCREEN_OFF`）都会 `stopCasting`，回到平板桌面。
 - **仅预览模式**：没接外接屏也允许点「开始扩展投送」——只创建 VD + 平板预览 + 触控注入（便于无线缆测试），不建 `TvPresentation`。
@@ -61,7 +61,7 @@
 | `am0 <am start 参数>` | 在 display 0 上启动 |
 | `tprof <n>` / `tstat` | 触控注入画像切换 / 打印统计 |
 | `need_binder` | 让守护进程重新 `sendBroadcast` 交接 `y700vd` Binder |
-| `ime_on` / `ime_off` | 切换 / 恢复系统输入法（LatinIME ↔ 备份的原输入法） |
+| `ime_on` / `ime_off` | 旧版调试命令：切换 / 恢复系统输入法；当前 App 不再发送 |
 | `vd_clean <vdId>` | 异步移除该 display 上全部 root task（反射 `ActivityTaskManager`） |
 | `tlist` / `tmove <taskId> <displayId>` | 诊断：列出全部 root task / 把 task 搬到指定 display |
 | `vdtest W H dpi` / `vdtest_off` / `svc_test` | 诊断：root 进程自建受信任 VD 测试 / 释放 / 重新注册 Binder 服务 |
@@ -105,8 +105,8 @@ y700-extend-cast/
 │     ├─ VdGuard.java          ← VD 上 Activity 落到 display 0 时自动结束
 │     ├─ Injector.java         ← root 守护进程：FIFO、注入、input 画像、IME 切换、y700vd Binder 服务、am、vd_clean、诊断命令
 │     ├─ Bridge.java           ← App 侧 FIFO 客户端（单例、自动重连、发送队列）
-│     ├─ CastChrome.java       ← 顶部状态条 + 底部 7 按钮控制条（返回/主页/多任务/键盘/应用/直接触控↔触控板/断开）
-│     ├─ KbdView.java          ← 内置屏幕键盘（字母/符号/Shift/退格/回车/空格，发 txt/key）
+│     ├─ CastChrome.java       ← 顶部状态条 + 底部 6 按钮控制条（返回/主页/多任务/应用/直接触控↔触控板/断开）
+│     ├─ KbdView.java          ← 旧自绘键盘（ASCII，发 txt/key），已不挂载，仅留作回退参考
 │     ├─ AppPanel.java         ← 应用抽屉 + 最近任务（tabs、上下滑动惯性滚动、长按固定/取消固定、近期 ✕ 移除）
 │     ├─ Recents.java          ← 最近启动应用，最多 8 个（`SharedPreferences("y700")` key `recents`）
 │     ├─ DeskActivity.java     ← VD 上的 16:9 桌面（时钟 + 固定应用磁贴，横向滑动/惯性，长按移出，VdGuard）
@@ -184,16 +184,16 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 ### A. 已实现并验证过的主要功能（12-16 ～ 12-19）
 
 - 受信任虚拟屏（root 创建）+ 电视 `Presentation` + 平板预览同帧输出；分辨率 1440p / 1080p / 4K 选项（1440p 实测；1080p/4K 未做性能评估）。
-- 预览直接触控（多指）、触控板模式（`mm/mc/ms` + 指针）、内置键盘（ASCII，靠临时切 LatinIME 解决文字输入）、应用抽屉（上下滑动 + 惯性 + 长按固定/取消固定）、最近任务（最多 8 个，长按/✕ 移除）、VD 桌面（固定应用磁贴、横向滑动、长按移出）、控制条（返回/主页/多任务/键盘/应用/输入切换/断开）。
-- 兼容镜像整体移除；投送期临时切换/恢复输入法；`VdGuard` 防止 VD Activity 落到主屏；息屏/拔线自动退出；仅预览模式；首页防垃圾帧心跳；预览低分辨率缓冲与浮层降帧。
+- 预览直接触控（多指）、触控板模式（`mm/mc/ms` + 指针）、虚拟屏上的系统输入法（微信/ZUI 自带可输入，App 不改默认输入法）、应用抽屉（上下滑动 + 惯性 + 长按固定/取消固定）、最近任务（最多 8 个，长按/✕ 移除）、VD 桌面（固定应用磁贴、横向滑动、长按移出）、控制条（返回/主页/多任务/应用/输入切换/断开）。
+- 兼容镜像整体移除；投送不再切换系统输入法；`VdGuard` 防止 VD Activity 落到主屏；息屏/拔线自动退出；仅预览模式；首页防垃圾帧心跳；预览低分辨率缓冲与浮层降帧；4K 下预览优先渲染（4K60 视频实测稳态 60fps、零 >20ms 长帧）。
 - 「12-17 下午闪屏修复」「12-19 交互改造」细节见 `memory/2026-12-17.md` 与源码注释。
 
 ### B. 仍需真机验证 / 回归的项
 
-1. **输入法恢复**：投送结束/拔线/息屏/守护被杀后，系统输入法应回到原值（ZUI 微信输入法）。重点验证：正常断开后 `settings get secure default_input_method` 是否等于原值；App 被杀但守护没收到 `ime_off` 时，守护进程下次启动的 `imeRecoverLeftover()` 是否恢复。
+1. **系统输入法保持**：投送开始/切换应用/断开后 `default_input_method` 应保持用户当前选择，不再被重置为 LatinIME。已实测：旧版升级安装后守护自动恢复微信输入法并删除备份；新版开始投送、打开视界 MPV 后仍为 `com.tencent.wetype/.plugin.hld.WxHldService`。旧版遗留备份仍由 `imeRecoverLeftover()` 兜底清理。
 2. **HDMI 自动进入扩展模式**（代码已有，未验证）：`service.sh` 守护循环每秒读 `/sys/class/drm/card0-DP-1/status`，非 connected→connected 时唤醒屏幕并 `am start --display 0 -n com.y700.probe/.MainActivity --ez auto true`；`MainActivity` 收到 `auto` 延迟 500ms `startCasting()`。待测：开机已插线、拔线/重插、电视切到别的 HDMI 源、自动触发幂等（已在投送时又被拉起）、路径在不同口是否一致。
-3. **内置键盘**：英文/数字/符号/Shift/退格/回车全量回归；**不支持中文**（内置键盘只发 ASCII，中文需另做 IME 方案或明确告知用户）。
-4. **键盘注入 `injSmart` 降级**：目标窗口未聚焦时是否从同步自动降级、恢复后是否回到同步（看 `Y700Injector` 日志 `inj slow ... -> async for 2s`）。
+3. **系统输入法兼容**：用户已确认微信输入法、ZUI 自带输入法在虚拟屏 MPV 搜索框可正常输入；不同 App 的输入框（WebView/Flutter/原生 EditText）与中文候选、退格、回车仍需按需回归。自绘 `KbdView` 已停用。
+4. **旧键盘注入 `injSmart` 降级（仅旧协议）**：`txt` 已无界面入口；`key` 仍用于控制条返回等，目标窗口未聚焦时看 `Y700Injector` 日志 `inj slow ... -> async for 2s`。
 5. **触控板模式 / 4K 分辨率 / 仅预览模式 / 应用抽屉与桌面长按固定** 的回归与性能（发热、帧率）。
 6. **兼容镜像移除后的清理**：`service.sh` 里的 `wm size/density reset` 只是开机兜底，保留无害；确认无残留入口引用 `MirrorOverlay` / `MirrorTileService` / `mirror*` 命令（源码已清）。
 7. **文档与原型滞后**：`docs/设计文档-v0.3.md` 未按当前实现重写（文首已加注说明）；`ui/mockup-v0.3.html` 仍含兼容镜像屏。
@@ -218,7 +218,7 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 9. Bash 调 adb 前 `export MSYS_NO_PATHCONV=1`，否则 `/data/...` 被 Git Bash 转成 Windows 路径；截图必须 `cmd /c "adb ... exec-out screencap -p > tmp_xxx.png"`（PowerShell 重定向会损坏 PNG）。
 10. `su 0 -c '...'` 引号/转义：单引号包整条命令，内层双引号；脚本推送后再执行更稳（`tools/deploy_daemon.sh`）。
 11. 用户要求平板常亮：`stay_on_while_plugged_in=15`（`service.sh` 开机设），App 自身 `FLAG_KEEP_SCREEN_ON`（可在首页设置关）；别让息屏把 HDMI 弄退出。
-12. **ZUI 微信输入法会吞 VD 上的注入键 DOWN**：投送期间必须切 `com.android.inputmethod.latin/.LatinIME`，退出必须恢复（备份文件 `/data/local/tmp/y700_ime_backup`）。
+12. **不要再自动切 LatinIME**：微信/ZUI 输入法会吞守护合成的 `txt/key` 按键注入，但虚拟屏上由系统输入法自己弹出的键盘可以正常触摸输入；因此投送不改 `default_input_method`，自绘键盘也不再挂载。旧版遗留备份 `/data/local/tmp/y700_ime_backup` 仍由守护恢复清理。
 13. **同步注入在无焦点窗口会阻塞 5 秒**：触控默认走异步 + 事件时间取注入时刻（`tprof 2`）；键盘走 `injSmart`（默认同步、慢则 2 秒异步窗口）。
 14. 投送中/浮层打开时预览**只能降帧不能停**；首页插外接屏静止时必须有心跳无效区，否则内屏闪垃圾帧；`HomeView`/`CastChrome` 状态没变不要 `invalidate`。
 15. 用户每 ≤10 分钟要一次进度汇报；改动前说明、改后给可验证结果。
@@ -226,8 +226,8 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 
 ## 8. 建议的下一步顺序
 
-1. 真机跑一遍 6B 的输入法恢复 + HDMI 自动进入/拔出清理/重插，修掉发现的问题并补日志/幂等保护。
-2. 回归内置键盘（英文/数字/符号/退格/回车）与 `injSmart` 降级；明确中文输入策略。
+1. 真机跑一遍 6B 的 HDMI 自动进入/拔出清理/重插，修掉发现的问题并补日志/幂等保护；输入法已改为保留系统默认并由 VD 内系统 IME 直接输入。
+2. 回归微信/ZUI 输入法在不同 App 输入框中的中文候选与退格/回车；旧 `injSmart` 键盘注入仅保留给 `key` 控制键与调试。
 3. 按 `docs/设计文档-v0.3.md` 与 `ui/mockup-v0.3.html` 走查首页、投送中界面、控制条、应用抽屉/桌面与当前实现的差异并打磨（注意兼容镜像已删）。
 4. 回归：双指、滚动、长按、应用抽屉固定/取消、最近任务、关闭投送后 TV 回 PC 桌面/平板回桌面、重启恢复、异常断电后无残留。
 5. 性能与画质（1080p / 1440p / 4K），收尾清理调试日志与临时脚本，必要时把 VdProvider 等弃用代码删掉，统一 versionCode。

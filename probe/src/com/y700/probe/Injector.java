@@ -36,8 +36,9 @@ public class Injector {
     static Method setDisplayId;
     static volatile int displayId = -1;
 
-    // 投送期间临时切到 AOSP 键盘：ZUI 默认的微信输入法(手写 HLD 服务)会吞掉虚拟屏上注入键事件的
-    // ACTION_DOWN，导致 EditText 收不到字符（实测切到 LatinIME 后 txt/key 全部正常）。
+    // 以下 ime_on/ime_off 仅为旧调试命令保留：App 已改为投送期间不改系统默认输入法。
+    // 原因：ZUI/微信输入法会吞掉守护进程合成的 txt/key 按键注入，但虚拟屏上的系统输入法本身
+    // 可以直接用触摸操作；原备份/恢复逻辑保留，用于清理旧版本遗留的 LatinIME 切换状态。
     static final Object IME_LOCK = new Object();
     static final String IME_BACKUP = "/data/local/tmp/y700_ime_backup";
     static final String SAFE_IME = "com.android.inputmethod.latin/.LatinIME";
