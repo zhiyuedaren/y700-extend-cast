@@ -28,6 +28,7 @@ public class CastChrome extends View {
         void onHome();
         void onRecents();
         void onApps();
+        void onRotateUi();
         void onToggleInput();
         void onDisconnect();
     }
@@ -55,6 +56,7 @@ public class CastChrome extends View {
 
     final RectF rDeck = new RectF(0, DECK_TOP, DW, DH);
     final RectF rDisc = new RectF();
+    final RectF rRotate = new RectF();
     final RectF rBtnDirect = new RectF();
     final RectF rBtnTouch = new RectF();
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
@@ -108,7 +110,7 @@ public class CastChrome extends View {
     void layout() {
         rDeck.set(0, DECK_TOP, DW, DH);
         // 单行高 78，在 102 高的控制台内上下各留 12，垂直居中
-        float top = 912f, h = 78f, gap = 10f;
+        float top = 912f, h = 78f, gap = 8f;
 
         float x = 28f;
         for (int i = 0; i < 4; i++) {
@@ -117,9 +119,11 @@ public class CastChrome extends View {
         }
 
         float right = DW - 28f;
-        rDisc.set(right - 92f, top, right, top + h);
-        rBtnTouch.set(rDisc.left - gap - 92f, top, rDisc.left - gap, top + h);
-        rBtnDirect.set(rBtnTouch.left - gap - 108f, top, rBtnTouch.left - gap, top + h);
+        rDisc.set(right - 88f, top, right, top + h);
+        rBtnTouch.set(rDisc.left - gap - 88f, top, rDisc.left - gap, top + h);
+        rBtnDirect.set(rBtnTouch.left - gap - 100f, top, rBtnTouch.left - gap, top + h);
+        // 平板宿主 UI 翻转按钮：仅旋转平板界面，不改变电视/虚拟屏
+        rRotate.set(rBtnDirect.left - gap - 88f, top, rBtnDirect.left - gap, top + h);
     }
 
     void bar(Canvas c, float x, float y, float w, float pct, int color) {
@@ -189,6 +193,18 @@ public class CastChrome extends View {
         drawModeButton(c, rBtnDirect, directLabel, true, !trackpad, pressed == 4);
         drawModeButton(c, rBtnTouch, touchLabel, false, trackpad, pressed == 5);
 
+        // 翻转界面（手动切换横屏朝向）
+        RectF rr = rRotate;
+        boolean rp = pressed == 7;
+        U.rr(c, rr.left, rr.top, rr.width(), rr.height(), 20f, U.fill(rp ? 0x264ADEA8 : 0x0FFFFFFF));
+        U.rr(c, rr.left, rr.top, rr.width(), rr.height(), 20f, U.stroke(rp ? 0x804ADEA8 : 0x13FFFFFF, 1f));
+        int rfg = rp ? JADE_SOFT : 0xFFDDE9E3;
+        U.iconRotate(c, rr.centerX(), rr.top + 27f, 26f, rfg);
+        TextPaint rl = U.text(14.5f, rfg, U.MED);
+        rl.setTextAlign(Paint.Align.CENTER);
+        c.drawText("翻转界面", rr.centerX(), rr.top + 60f, rl);
+        rl.setTextAlign(Paint.Align.LEFT);
+
         RectF d = rDisc;
         boolean dp = pressed == 6;
         U.rr(c, d.left, d.top, d.width(), d.height(), 20f, U.fill(dp ? 0x33FF7A76 : 0x1CFF7A76));
@@ -222,9 +238,9 @@ public class CastChrome extends View {
     }
 
     void drawMetrics(Canvas c) {
-        // 中间区域 436..1244，宽 808；五项指标宽度合计 750，余量均分到四个间距
-        final float wOut = 222f, wFps = 146f, wRender = 162f, wGpu = 110f, wCpu = 110f;
-        final float regionL = 436f, regionR = 1244f;
+        // 中间区域为右侧新增的“翻转界面”按钮让位：430..1170，五项指标合计690，间距均分
+        final float wOut = 212f, wFps = 152f, wRender = 146f, wGpu = 90f, wCpu = 90f;
+        final float regionL = 430f, regionR = 1170f;
         float gap = (regionR - regionL - (wOut + wFps + wRender + wGpu + wCpu)) / 4f;
         float xOut = regionL;
         float xFps = xOut + wOut + gap;
@@ -284,6 +300,7 @@ public class CastChrome extends View {
         if (rBtnDirect.contains(x, y)) return 4;
         if (rBtnTouch.contains(x, y)) return 5;
         if (rDisc.contains(x, y)) return 6;
+        if (rRotate.contains(x, y)) return 7;
         return -1;
     }
 
@@ -301,6 +318,7 @@ public class CastChrome extends View {
             case 4: if (trackpad) listener.onToggleInput(); break;
             case 5: if (!trackpad) listener.onToggleInput(); break;
             case 6: listener.onDisconnect(); break;
+            case 7: listener.onRotateUi(); break;
             default: break;
         }
     }

@@ -18,6 +18,7 @@ public class HomeView extends View {
         void onResolution(int idx);
         void onInputMode();
         void onKeepAwake();
+        void onRotateUi();
     }
 
     Listener listener;
@@ -38,7 +39,7 @@ public class HomeView extends View {
     // 全屏渐变只创建一次：每次 onDraw 新建 shader 会让整屏重绘变重。
     Paint pBoard, pGlow, pGlow2, pMark, pStartGradient;
     final RectF rRes0 = new RectF(), rRes1 = new RectF(), rRes2 = new RectF(),
-            rInput = new RectF(), rAwake = new RectF(), rStart = new RectF();
+            rInput = new RectF(), rAwake = new RectF(), rStart = new RectF(), rRotate = new RectF();
 
     void initPaints() {
         if (pBoard != null) return;
@@ -146,6 +147,16 @@ public class HomeView extends View {
                 rootOk ? 0xFF8CEBC7 : U.AMBER,
                 rootOk ? 0x1F4ADEA8 : 0x1FF2B866,
                 rootOk ? 0x4D4ADEA8 : 0x4DF2B866);
+
+        // 顶栏手动“翻转界面”按钮：只旋转平板宿主 UI 180°，电视和虚拟屏方向不变
+        TextPaint rotT = U.text(12.5f, 0xFF8CEBC7, U.MED);
+        float rotW = rotT.measureText("翻转界面") + 48f, rotH = 32f;
+        float rotX = 1080 - 28 - w1 - 10 - w2 - 12 - rotW, rotY = chipY - 3f;
+        rRotate.set(rotX, rotY, rotX + rotW, rotY + rotH);
+        U.rr(canvas, rotX, rotY, rotW, rotH, 16f, U.fill(0x1F4ADEA8));
+        U.rr(canvas, rotX, rotY, rotW, rotH, 16f, U.stroke(0x594ADEA8, 1f));
+        U.iconRotate(canvas, rotX + 19f, rotY + rotH / 2f, 17f, 0xFF8CEBC7);
+        canvas.drawText("翻转界面", rotX + 33f, rotY + rotH / 2f + 4.5f, rotT);
 
         // ---------------- 左列 ----------------
         float lx = 28, lw = 557;
@@ -417,6 +428,10 @@ public class HomeView extends View {
             }
             if (rAwake.contains(x, y)) {
                 if (listener != null) listener.onKeepAwake();
+                return true;
+            }
+            if (rRotate.contains(x, y)) {
+                if (listener != null) listener.onRotateUi();
                 return true;
             }
         }

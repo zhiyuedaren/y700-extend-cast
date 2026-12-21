@@ -5,6 +5,8 @@ import android.app.Presentation;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -67,6 +69,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
     int inputMode = 0;     // 0: 直接触控, 1: 触控板
     boolean keepAwake = true;
+    boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
 
     long touchDownTime = 0;
 
@@ -200,6 +203,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         resolutionIdx = prefs.getInt("res", 0);
         inputMode = prefs.getInt("input", 0);
         keepAwake = prefs.getBoolean("keep_awake", true);
+        uiReversed = prefs.getBoolean("ui_reverse", false);
+        applyUiOrientation();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(U.PAGE);
@@ -365,7 +370,34 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             applyKeepScreenOn();
             refreshHome();
         }
+
+        @Override
+        public void onRotateUi() {
+            toggleUiOrientation();
+        }
     };
+
+    // ---------------- 平板宿主 UI 手动翻转（仅两个横屏方向互换，不改电视/VD） ----------------
+    void applyUiOrientation() {
+        try {
+            setRequestedOrientation(uiReversed
+                    ? ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        } catch (Throwable t) {
+            Log.e(TAG, "set orientation fail", t);
+        }
+    }
+
+    void toggleUiOrientation() {
+        uiReversed = !uiReversed;
+        prefs.edit().putBoolean("ui_reverse", uiReversed).apply();
+        applyUiOrientation();
+        log("UI rotate -> " + (uiReversed ? "reverse landscape(180)" : "normal landscape(0)") + "; TV/VD unchanged");
+        h.postDelayed(() -> {
+            if (!casting) refreshHome();
+            updateChrome();
+        }, 220);
+    }
 
     void applyKeepScreenOn() {
         if (keepAwake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -608,6 +640,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onApps() {
             panel.open(0);
             updatePreviewPaused();
+        }
+
+        @Override
+        public void onRotateUi() {
+            toggleUiOrientation();
         }
 
         @Override
@@ -966,6 +1003,20 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             log("external display changed " + displayId);
         }
         refreshHome();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        int rot = 0;
+        try { rot = getWindowManager().getDefaultDisplay().getRotation(); } catch (Throwable ignored) { }
+        log("configuration changed orientation=" + newConfig.orientation + " rotation=" + rot + " uiReversed=" + uiReversed);
+        h.postDelayed(() -> {
+            fitPreview16x9();
+            if (!casting) refreshHome();
+            if (chrome != null) chrome.invalidate();
+            if (panel != null) panel.invalidate();
+        }, 80);
     }
 
     @Override

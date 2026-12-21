@@ -191,6 +191,21 @@ final class U {
         c.drawArc(rf, -55, 290, false, p);
     }
 
+    /** 翻转界面：圆弧箭头（仅旋转平板宿主 UI，不改变电视输出方向）。 */
+    static void iconRotate(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Paint p = stroke(color, 2f * k);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        RectF r = new RectF(cx - 8.5f * k, cy - 8.5f * k, cx + 8.5f * k, cy + 8.5f * k);
+        c.drawArc(r, -45, 270, false, p);
+        Path head = new Path();
+        head.moveTo(cx - 2.4f * k, cy - 9.6f * k);
+        head.lineTo(cx - 3.6f * k, cy - 3.5f * k);
+        head.lineTo(cx - 8.4f * k, cy - 8.4f * k);
+        head.close();
+        c.drawPath(head, fill(color));
+    }
+
     static void iconPlay(Canvas c, float cx, float cy, float s, int color) {
         float k = s / 24f;
         Path path = new Path();
