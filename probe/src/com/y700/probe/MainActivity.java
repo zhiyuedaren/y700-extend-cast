@@ -22,6 +22,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -381,6 +382,15 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         castRoot.addView(panel, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // 首屏遥控器/手柄数字键：只接管四向与确认；Home/Menu/音量/电源等保持系统语义。
+        if (!casting && home != null && home.getVisibility() == View.VISIBLE && home.handleRemoteKey(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     // ---------------- 主界面 ----------------
     final HomeView.Listener homeListener = new HomeView.Listener() {
         @Override
@@ -706,6 +716,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         vdId = -1;
         castRoot.setVisibility(View.GONE);
         home.setVisibility(View.VISIBLE);
+        home.onHomeShown();
         applyKeepScreenOn();
         refreshHome();
         refreshBeat();

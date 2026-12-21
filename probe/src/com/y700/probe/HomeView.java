@@ -8,6 +8,8 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.TextPaint;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -19,6 +21,20 @@ public class HomeView extends View {
         void onKeepAwake();
         void onRotateUi();
     }
+
+    // 首屏遥控焦点图：所有可操作控件共用同一套四向/确认处理，不按控件写特殊按键分支。
+    static final int FOCUS_START = 0;
+    static final int FOCUS_RES0 = 1;
+    static final int FOCUS_RES1 = 2;
+    static final int FOCUS_RES2 = 3;
+    static final int FOCUS_AWAKE = 4;
+    static final int FOCUS_ROTATE = 5;
+    static final int DIR_UP = 0, DIR_DOWN = 1, DIR_LEFT = 2, DIR_RIGHT = 3;
+    static final String REMOTE_TAG = "Y700Home";
+    static final String[] FOCUS_NAMES = {"start", "res_2560x1440", "res_1920x1080", "res_3840x2160", "keep_awake", "rotate_ui"};
+    int remoteFocus = FOCUS_START;  // 冷启动默认焦点：开始扩展投送
+    int lastResFocus = -1;          // 离开分辨率组后记住上次停留档；-1 表示使用当前生效档
+    boolean okHeld = false;         // OK 按下反馈；仅在抬手时执行一次
 
     Listener listener;
     int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
@@ -328,6 +344,7 @@ public class HomeView extends View {
         drawWrapped(canvas, "全程不执行 wm size / wm density；触摸失灵风险极低。只做受信任虚拟屏满屏投送，主屏参数零改动。",
                 U.text(10.5f, U.DIM2, U.SANS), rx0 + 18, noteY + 18, rw - 36, 16);
 
+        drawRemoteFocus(canvas);
         canvas.restore();
     }
 
@@ -395,34 +412,179 @@ public class HomeView extends View {
         return y;
     }
 
+    // ---------------- 首屏遥控焦点图 ----------------
+    /** 白色外环=遥控焦点；青玉高亮仍只表示当前生效值；按下 OK 时短暂加亮。 */
+    private void drawRemoteFocus(Canvas c) {
+        RectF r;
+        float radius;
+        switch (remoteFocus) {
+            case FOCUS_START: r = rStart; radius = 16f; break;
+            case FOCUS_RES0: r = rRes0; radius = 14f; break;
+            case FOCUS_RES1: r = rRes1; radius = 14f; break;
+            case FOCUS_RES2: r = rRes2; radius = 14f; break;
+            case FOCUS_AWAKE: r = rAwake; radius = 12f; break;
+            case FOCUS_ROTATE: r = rRotate; radius = 16f; break;
+            default: return;
+        }
+        if (r == null || r.isEmpty()) return;
+        float e = okHeld ? 3f : 5f;
+        Paint glow = U.stroke(okHeld ? 0x994ADEA8 : 0x554ADEA8, okHeld ? 10f : 8f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, radius + e, glow);
+        if (okHeld) {
+            Paint overlay = U.fill(remoteFocus == FOCUS_START ? 0x66FFFFFF : 0x554ADEA8);
+            U.rr(c, r.left, r.top, r.width(), r.height(), radius, overlay);
+        }
+        Paint ring = U.stroke(okHeld ? 0xFFFFFFFF : 0xFFEAFFF6, okHeld ? 3.5f : 3f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, radius + e, ring);
+    }
+
+    static boolean isOkKey(int code) {
+        return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+    }
+
+    static int directionOf(int code) {
+        if (code == KeyEvent.KEYCODE_DPAD_UP) return DIR_UP;
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN) return DIR_DOWN;
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) return DIR_LEFT;
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) return DIR_RIGHT;
+        return -1;
+    }
+
+    private int resReturnFocus() {
+        if (lastResFocus >= FOCUS_RES0 && lastResFocus <= FOCUS_RES2) return lastResFocus;
+        return FOCUS_RES0 + Math.max(0, Math.min(2, resolutionIdx));
+    }
+
+    /** 统一邻居表：返回下一焦点；无邻居返回当前焦点（按键被消费但不移动）。 */
+    private int neighbor(int focus, int dir) {
+        switch (focus) {
+            case FOCUS_START:
+                if (dir == DIR_UP) return FOCUS_AWAKE;
+                if (dir == DIR_RIGHT) return resReturnFocus();
+                break;
+            case FOCUS_RES0:
+                if (dir == DIR_UP) return FOCUS_ROTATE;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT) return FOCUS_START;
+                if (dir == DIR_RIGHT) return FOCUS_RES1;
+                break;
+            case FOCUS_RES1:
+                if (dir == DIR_UP) return FOCUS_ROTATE;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT) return FOCUS_RES0;
+                if (dir == DIR_RIGHT) return FOCUS_RES2;
+                break;
+            case FOCUS_RES2:
+                if (dir == DIR_UP) return FOCUS_ROTATE;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT) return FOCUS_RES1;
+                break;
+            case FOCUS_AWAKE:
+                if (dir == DIR_UP) return resReturnFocus();
+                if (dir == DIR_DOWN) return FOCUS_START;
+                break;
+            case FOCUS_ROTATE:
+                if (dir == DIR_DOWN) return resReturnFocus();
+                break;
+        }
+        return focus;
+    }
+
+    private void activateRemoteFocus() {
+        int f = remoteFocus;
+        Log.i(REMOTE_TAG, "OK activate " + FOCUS_NAMES[f]);
+        switch (f) {
+            case FOCUS_START:
+                if (listener != null) listener.onStart();
+                break;
+            case FOCUS_RES0:
+            case FOCUS_RES1:
+            case FOCUS_RES2:
+                if (listener != null) listener.onResolution(f - FOCUS_RES0);
+                break;
+            case FOCUS_AWAKE:
+                if (listener != null) listener.onKeepAwake();
+                break;
+            case FOCUS_ROTATE:
+                if (listener != null) listener.onRotateUi();
+                break;
+        }
+    }
+
+    /** MainActivity.dispatchKeyEvent 在首屏可见时调用；只消费方向与确认，其他键交给系统/后续页面。 */
+    public boolean handleRemoteKey(KeyEvent ev) {
+        int code = ev.getKeyCode();
+        int action = ev.getAction();
+        if (isOkKey(code)) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && !okHeld) {
+                    okHeld = true;
+                    Log.i(REMOTE_TAG, "OK down focus=" + FOCUS_NAMES[remoteFocus]);
+                    invalidate();
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                if (okHeld) {
+                    okHeld = false;
+                    invalidate();
+                    activateRemoteFocus();
+                }
+                return true;
+            }
+            return true;
+        }
+        int dir = directionOf(code);
+        if (dir < 0) return false;
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (okHeld) return true;
+            int old = remoteFocus;
+            int next = neighbor(old, dir);
+            if (next != old) {
+                remoteFocus = next;
+                if (next >= FOCUS_RES0 && next <= FOCUS_RES2) lastResFocus = next;
+                invalidate();
+                Log.i(REMOTE_TAG, "move dir=" + dir + " " + FOCUS_NAMES[old] + " -> " + FOCUS_NAMES[next]);
+            } else {
+                Log.i(REMOTE_TAG, "move dir=" + dir + " stay " + FOCUS_NAMES[old]);
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) return true;
+        return false;
+    }
+
+    /** 回到首屏时清掉可能丢失抬手事件的按下态；默认焦点保留。 */
+    public void onHomeShown() {
+        okHeld = false;
+        invalidate();
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             float x = (ev.getX() - offX) / s;
             float y = (ev.getY() - offY) / s;
-            if (rStart.contains(x, y)) {
-                if (listener != null) listener.onStart();
-                return true;
-            }
-            if (rRes0.contains(x, y)) {
-                if (listener != null) listener.onResolution(0);
-                return true;
-            }
-            if (rRes1.contains(x, y)) {
-                if (listener != null) listener.onResolution(1);
-                return true;
-            }
-            if (rRes2.contains(x, y)) {
-                if (listener != null) listener.onResolution(2);
-                return true;
-            }
-            if (rAwake.contains(x, y)) {
-                if (listener != null) listener.onKeepAwake();
-                return true;
-            }
-            if (rRotate.contains(x, y)) {
-                if (listener != null) listener.onRotateUi();
-                return true;
+            int hit = -1;
+            if (rStart.contains(x, y)) hit = FOCUS_START;
+            else if (rRes0.contains(x, y)) hit = FOCUS_RES0;
+            else if (rRes1.contains(x, y)) hit = FOCUS_RES1;
+            else if (rRes2.contains(x, y)) hit = FOCUS_RES2;
+            else if (rAwake.contains(x, y)) hit = FOCUS_AWAKE;
+            else if (rRotate.contains(x, y)) hit = FOCUS_ROTATE;
+            if (hit >= 0) {
+                remoteFocus = hit;
+                okHeld = false;
+                if (hit >= FOCUS_RES0 && hit <= FOCUS_RES2) lastResFocus = hit;
+                invalidate();
+                Log.i(REMOTE_TAG, "touch focus=" + FOCUS_NAMES[hit]);
+                if (listener != null) {
+                    if (hit == FOCUS_START) listener.onStart();
+                    else if (hit >= FOCUS_RES0 && hit <= FOCUS_RES2) listener.onResolution(hit - FOCUS_RES0);
+                    else if (hit == FOCUS_AWAKE) listener.onKeepAwake();
+                    else if (hit == FOCUS_ROTATE) listener.onRotateUi();
+                }
             }
         }
         return true;
