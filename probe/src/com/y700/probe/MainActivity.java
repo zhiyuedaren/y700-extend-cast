@@ -1,6 +1,7 @@
 package com.y700.probe;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Presentation;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -593,7 +594,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         String outUnit = Math.round(hz) + "Hz";
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
-        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu);
+        long memTotal = 0, memUsed = 0;
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            memTotal = mi.totalMem;
+            memUsed = Math.max(0, mi.totalMem - mi.availMem);
+        } catch (Throwable ignored) {
+        }
+        chrome.setState(inputMode == 1, out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
+                Perf.bypass, memUsed, memTotal);
     }
 
     // ---------------- Mirror.Listener ----------------

@@ -49,6 +49,8 @@ public class CastChrome extends View {
     float fps = 0f;
     float renderMs = 0f;
     int gpu = -1, cpu = -1;
+    int bypass = -1; // 1=旁路充电已开启，0=未开启，-1=未知
+    long memUsed = 0, memTotal = 0;
 
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
@@ -79,9 +81,10 @@ public class CastChrome extends View {
     }
 
     public void setState(boolean trackpad, String outRes, String outUnit, float fps, float renderMs,
-                         int gpu, int cpu) {
+                         int gpu, int cpu, int bypass, long memUsed, long memTotal) {
         boolean ch = this.trackpad != trackpad
-                || this.fps != fps || this.renderMs != renderMs || this.gpu != gpu || this.cpu != cpu;
+                || this.fps != fps || this.renderMs != renderMs || this.gpu != gpu || this.cpu != cpu
+                || this.bypass != bypass || this.memUsed != memUsed || this.memTotal != memTotal;
         if (outRes != null && changed(this.outRes, outRes)) { this.outRes = outRes; ch = true; }
         if (outUnit != null && changed(this.outUnit, outUnit)) { this.outUnit = outUnit; ch = true; }
         this.trackpad = trackpad;
@@ -89,6 +92,9 @@ public class CastChrome extends View {
         this.renderMs = renderMs;
         this.gpu = gpu;
         this.cpu = cpu;
+        this.bypass = bypass;
+        this.memUsed = memUsed;
+        this.memTotal = memTotal;
         if (ch) invalidate();
     }
 
@@ -238,61 +244,94 @@ public class CastChrome extends View {
     }
 
     void drawMetrics(Canvas c) {
-        // 中间区域为右侧新增的“翻转界面”按钮让位：430..1170，五项指标合计690，间距均分
-        final float wOut = 212f, wFps = 152f, wRender = 146f, wGpu = 90f, wCpu = 90f;
-        final float regionL = 430f, regionR = 1170f;
-        float gap = (regionR - regionL - (wOut + wFps + wRender + wGpu + wCpu)) / 4f;
-        float xOut = regionL;
-        float xFps = xOut + wOut + gap;
-        float xRender = xFps + wFps + gap;
-        float xGpu = xRender + wRender + gap;
-        float xCpu = xGpu + wGpu + gap;
-
-        final float labY = 936f, bigY = 968f, loadY = 966f, barY = 975f;
+        // 两行紧凑状态面板：上排 输出 / 帧率 / 旁路充电标志；下排 渲染 / GPU / CPU / 内存（带细进度条）。
+        // 面板 424..1176、y910..994；不遮挡左侧导航和右侧翻转/触控/断开按钮。
+        final float L = 424f, R = 1176f, T = 910f, B = 994f;
+        U.rr(c, L, T, R - L, B - T, 20f, U.fill(0x0BFFFFFF));
+        U.rr(c, L, T, R - L, B - T, 20f, U.stroke(0x12FFFFFF, 1f));
+        final float x0 = 444f, x1 = 1160f;
         TextPaint lab = U.text(12.5f, MUTED, U.SANS);
-        TextPaint small = U.text(13.5f, MUTED, U.SANS);
+        TextPaint unit = U.text(13f, MUTED, U.SANS);
 
-        // 输出：大号分辨率 + 刷新率
-        c.drawText("输出", xOut, labY, lab);
-        TextPaint outP = U.text(30f, TEXT, U.BOLD);
-        c.drawText(outRes, xOut, bigY, outP);
-        c.drawText(outUnit, xOut + outP.measureText(outRes) + 7f, bigY, small);
+        // ---- 上排：输出（分辨率 + 刷新率） ----
+        c.drawText("输出", x0, 936f, lab);
+        TextPaint outP = U.text(22f, TEXT, U.BOLD);
+        float ox = x0 + 34f;
+        c.drawText(outRes, ox, 938f, outP);
+        c.drawText(outUnit, ox + outP.measureText(outRes) + 6f, 937f, unit);
 
-        // 帧率：大号数值，稳态时带小号“稳定”
+        // ---- 上排：帧率（颜色/小圆点提示稳定或实时） ----
+        final float xFps = 700f;
+        c.drawText("帧率", xFps, 936f, lab);
         boolean live = fps > 0.05f;
         boolean steady = fps >= 59.5f;
-        c.drawText("帧率", xFps, labY, lab);
         String fpsStr = live ? String.format(Locale.US, "%.1f", fps) : "--";
-        TextPaint fpsP = U.text(30f, steady ? JADE : TEXT, U.BOLD);
-        c.drawText(fpsStr, xFps, bigY, fpsP);
-        float fx = xFps + fpsP.measureText(fpsStr) + 7f;
-        c.drawText("fps", fx, bigY, small);
-        float sx = fx + small.measureText("fps") + 9f;
-        if (steady) {
-            c.drawCircle(sx + 3f, 963.5f, 3f, U.fill(JADE));
-            c.drawText("稳定", sx + 11f, bigY, U.text(12.5f, 0xFF72E9BD, U.SANS));
-        } else if (live) {
-            c.drawCircle(sx + 3f, 963.5f, 3f, U.fill(0xFF83958D));
-            c.drawText("实时", sx + 11f, bigY, U.text(12.5f, MUTED, U.SANS));
-        }
+        TextPaint fpsP = U.text(22f, steady ? JADE : TEXT, U.BOLD);
+        float fx = xFps + 34f;
+        c.drawText(fpsStr, fx, 938f, fpsP);
+        float ux = fx + fpsP.measureText(fpsStr) + 6f;
+        c.drawText("fps", ux, 937f, unit);
+        float dx = ux + unit.measureText("fps") + 10f;
+        c.drawCircle(dx, 931f, 3.2f, U.fill(steady ? JADE : (live ? 0xFF9EB3A9 : 0xFF586C63)));
 
-        // 渲染负载 / GPU / CPU
-        TextPaint loadP = U.text(24f, TEXT, U.BOLD);
-        c.drawText("渲染负载", xRender, labY, lab);
-        c.drawText(renderMs > 0f ? String.format(Locale.US, "%.1f", renderMs) : "--", xRender, loadY, loadP);
-        c.drawText("ms / 16.7ms", xRender + loadP.measureText("5.5") + 7f, loadY, small);
+        // ---- 上排右侧：旁路充电权威状态徽标 ----
+        float pillW = 112f, pillH = 30f, pillR = x1, pillL = pillR - pillW, pillT = 916f;
+        TextPaint bpLab = U.text(12.5f, MUTED, U.SANS);
+        c.drawText("旁路充电", pillL - 9f - bpLab.measureText("旁路充电"), 936f, bpLab);
+        boolean bpOn = bypass == 1;
+        boolean bpKnown = bypass == 0 || bypass == 1;
+        U.rr(c, pillL, pillT, pillW, pillH, 15f, U.fill(bpOn ? 0x2B4ADEA8 : 0x12FFFFFF));
+        U.rr(c, pillL, pillT, pillW, pillH, 15f, U.stroke(bpOn ? 0xAA4ADEA8 : 0x29FFFFFF, 1f));
+        TextPaint bpTxt = U.text(14.5f, bpOn ? 0xFF9AF4D6 : (bpKnown ? 0xFFB1C0B9 : MUTED), U.BOLD);
+        bpTxt.setTextAlign(Paint.Align.CENTER);
+        c.drawText(bpOn ? "已开启" : (bpKnown ? "未开启" : "检测中"), (pillL + pillR) / 2f, 936.5f, bpTxt);
+
+        // 两排之间的细分隔线
+        c.drawLine(x0, 951f, x1, 951f, U.stroke(0x10FFFFFF, 1f));
+
+        // ---- 下排：四个等宽遥测格，标签左对齐、数值右对齐、底部细条 ----
+        final float gap = 14f, cy = 973f, valY = 976f, barY = 984f;
+        final float cw = (x1 - x0 - gap * 3f) / 4f;
+        TextPaint val = U.text(19f, TEXT, U.BOLD);
+        TextPaint valR = U.text(19f, TEXT, U.BOLD);
+        valR.setTextAlign(Paint.Align.RIGHT);
+        Paint sep = U.stroke(0x12FFFFFF, 1f);
+
+        // 1) 渲染耗时（16.7ms 帧预算占比）
+        float cx = x0;
+        c.drawText("渲染", cx, cy, lab);
+        String renderStr = renderMs > 0f ? String.format(Locale.US, "%.1fms", renderMs) : "--";
+        c.drawText(renderStr, cx + cw, valY, valR);
         float renderPct = renderMs > 0f ? renderMs / 16.67f * 100f : 0f;
-        bar(c, xRender, barY, wRender, renderPct, renderPct > 0f ? U.loadColor(renderPct) : U.JADE);
+        bar(c, cx, barY, cw, renderPct, renderPct > 0f ? U.loadColor(renderPct) : JADE);
 
-        c.drawText("GPU", xGpu, labY, lab);
-        c.drawText(gpu >= 0 ? String.valueOf(gpu) : "--", xGpu, loadY, loadP);
-        c.drawText("%", xGpu + loadP.measureText("100") + 6f, loadY, small);
-        bar(c, xGpu, barY, wGpu, gpu >= 0 ? gpu : 0f, gpu >= 0 ? U.loadColor(gpu) : U.JADE);
+        // 2) GPU
+        cx += cw + gap;
+        c.drawLine(cx - gap / 2f, 958f, cx - gap / 2f, 988f, sep);
+        c.drawText("GPU", cx, cy, lab);
+        c.drawText(gpu >= 0 ? gpu + "%" : "--", cx + cw, valY, valR);
+        bar(c, cx, barY, cw, gpu >= 0 ? gpu : 0f, gpu >= 0 ? U.loadColor(gpu) : JADE);
 
-        c.drawText("CPU", xCpu, labY, lab);
-        c.drawText(cpu >= 0 ? String.valueOf(cpu) : "--", xCpu, loadY, loadP);
-        c.drawText("%", xCpu + loadP.measureText("100") + 6f, loadY, small);
-        bar(c, xCpu, barY, wCpu, cpu >= 0 ? cpu : 0f, cpu >= 0 ? U.loadColor(cpu) : U.JADE);
+        // 3) CPU
+        cx += cw + gap;
+        c.drawLine(cx - gap / 2f, 958f, cx - gap / 2f, 988f, sep);
+        c.drawText("CPU", cx, cy, lab);
+        c.drawText(cpu >= 0 ? cpu + "%" : "--", cx + cw, valY, valR);
+        bar(c, cx, barY, cw, cpu >= 0 ? cpu : 0f, cpu >= 0 ? U.loadColor(cpu) : JADE);
+
+        // 4) 内存占用（已用 / 总内存，GiB；底部细条为占用率）
+        cx += cw + gap;
+        c.drawLine(cx - gap / 2f, 958f, cx - gap / 2f, 988f, sep);
+        c.drawText("内存", cx, cy, lab);
+        String memStr = "--";
+        float memPct = 0f;
+        if (memTotal > 0) {
+            double gb = 1024.0 * 1024.0 * 1024.0;
+            memPct = Math.max(0f, Math.min(100f, memUsed * 100f / memTotal));
+            memStr = String.format(Locale.US, "%.1f/%.1fGB", memUsed / gb, memTotal / gb);
+        }
+        c.drawText(memStr, cx + cw, valY, valR);
+        bar(c, cx, barY, cw, memPct, memTotal > 0 ? U.loadColor(memPct) : JADE);
     }
 
     int hit(float x, float y) {

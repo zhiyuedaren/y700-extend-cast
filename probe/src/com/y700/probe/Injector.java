@@ -14,6 +14,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.util.Locale;
 
 /**
  * Y700 扩展投送 root 守护进程（由 KernelSU 模块 service.sh 开机启动）。
@@ -102,6 +103,28 @@ public class Injector {
         }
     }
 
+    /** 读取联想电池服务的权威旁路状态：true=旁路已开启，false=未开启，-1=本次读取失败。 */
+    static int readBypassCharging() {
+        Process pr = null;
+        try {
+            pr = new ProcessBuilder("/system/bin/sh", "-c", "/system/bin/dumpsys zuibattery").redirectErrorStream(true).start();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(pr.getInputStream()))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    int p = line.indexOf("Battery bypass status:");
+                    if (p >= 0) {
+                        String v = line.substring(p + "Battery bypass status:".length()).trim().toLowerCase(Locale.US);
+                        return v.startsWith("true") ? 1 : (v.startsWith("false") ? 0 : -1);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (pr != null) try { pr.destroy(); } catch (Throwable ignored) { }
+        }
+        return -1;
+    }
+
     static void perfLoop(File dir) {
         long[] prev = readCpuTimes();
         double gpuSmooth = -1;
@@ -121,7 +144,8 @@ public class Injector {
                 int gpu = readGpuBusy();
                 if (gpu >= 0) gpuSmooth = gpuSmooth < 0 ? gpu : (gpuSmooth * 0.55 + gpu * 0.45);
                 int gpuOut = gpuSmooth < 0 ? -1 : (int) Math.round(gpuSmooth);
-                String line = "gpu=" + gpuOut + " cpu=" + cpu + " t=" + System.currentTimeMillis() + "\n";
+                int bypass = readBypassCharging();
+                String line = "gpu=" + gpuOut + " cpu=" + cpu + " bypass=" + bypass + " t=" + System.currentTimeMillis() + "\n";
                 File tmp = new File(dir, "perf.tmp");
                 File out = new File(dir, "perf.txt");
                 try (FileOutputStream fo = new FileOutputStream(tmp)) {
