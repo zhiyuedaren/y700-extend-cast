@@ -171,6 +171,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
     };
 
+    // 守护路由的厂商挂机面板状态：灭屏时跳过预览提交（Mirror.hostScreenOn），亮屏恢复；电视输出不受影响。
+    final BroadcastReceiver hangupPanelReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!"com.y700.probe.HANGUP_PANEL".equals(intent.getAction())) return;
+            final boolean on = intent.getBooleanExtra("on", true);
+            h.post(() -> {
+                if (mirror != null) mirror.setHostScreenOn(on);
+                log("hangup panel broadcast on=" + on + " -> mirror.hostScreenOn=" + on);
+            });
+        }
+    };
+
     final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -401,6 +413,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             else registerReceiver(remoteKeyReceiver, kf);
         } catch (Throwable t) {
             log("remote key receiver fail " + t);
+        }
+        try {
+            IntentFilter hp = new IntentFilter("com.y700.probe.HANGUP_PANEL");
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(hangupPanelReceiver, hp, Context.RECEIVER_EXPORTED);
+            else registerReceiver(hangupPanelReceiver, hp);
+        } catch (Throwable t) {
+            log("hangup panel receiver fail " + t);
         }
         Bridge.connect(getApplicationContext());
         refreshHome();
@@ -2190,6 +2209,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         try {
             unregisterReceiver(remoteKeyReceiver);
+        } catch (Throwable ignored) {
+        }
+        try {
+            unregisterReceiver(hangupPanelReceiver);
         } catch (Throwable ignored) {
         }
         h.removeCallbacks(dbgBeat);

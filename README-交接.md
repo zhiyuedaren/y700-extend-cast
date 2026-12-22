@@ -83,6 +83,10 @@
 | `vd_fs <vdId> <pkg>` | 高级兜底：`am force-stop <pkg>` 停整个应用包，再刷新任务快照 |
 | `tlist` / `tmove <taskId> <displayId>` | 诊断：列出全部 root task / 把 task 搬到指定 display |
 | `vdtest W H dpi` / `vdtest_off` / `svc_test` | 诊断：root 进程自建受信任 VD 测试 / 释放 / 重新注册 Binder 服务 |
+| `hangup_arm` / `hangup_disarm` | 系统息屏挂机路由手动 arm / 硬还原（调试；正常由 `id` 自动触发） |
+| `hangup_toggle` / `hangup_press` | 挂机切换（守护 wm 直切 / 模拟一次电源键路由）（调试） |
+| `hangup_state` | 打印挂机路由状态（armed/active/panelOn/ext/grabbed） |
+| `hangup_wm <0\|1> <0\|1>` | 调试：直调厂商 enableShortPress...(enable, screenBeginningOff) |
 | `q` | 忽略（守护进程常驻，不退出） |
 
 日志：`Y700Injector`（logcat）、`/data/local/tmp/y700inj.log`；App 侧 tag `Y700Probe`、`Y700Pad`、`Y700Desk`、`Y700Bridge`、`Y700Panel` 等。
@@ -96,6 +100,18 @@
 **投送亮屏策略与立即息屏（v0.6 2026-12-21）**：`y700.keep_awake` 默认改为 `false`（未写入偏好即关闭；旧显式 true 保留）；首页副标题关闭时显示“约2分钟无操作自动息屏，触屏恢复，投送不断”，打开则投送期间不自动息屏。投送期间 App 始终持 `FLAG_KEEP_SCREEN_ON` 由自己的 `CAST_IDLE_SLEEP_MS=120000` 接管空闲计时：任何主屏 `ACTION_DOWN`（预览、控制栏、应用面板）都重置；关闭时常亮空闲到点、或点击新增底栏“立即息屏”，调用 `sleepHostNow()`。**不再发 `KEYCODE_SLEEP`**：实测真正系统休眠会 Dozing 并让虚拟屏 `visibleRequested=false`、GL 无帧（即便持 Partial WakeLock 也没新帧）。最终方案由守护 `bl_off`/`bl_on` 只读写 `/sys/class/backlight/panel0-backlight/brightness`（保存原值4095并写0），系统保持 Awake；`Mirror.setHostScreenOn(false)` 在背光黑时跳过不可见平板预览提交，仍 `updateTexImage` 消费虚拟屏帧并绘电视，`pvAvg=0` 但 `tvAvg>0`、约27–29fps 连续。首次黑屏触摸由 `MainActivity.dispatchTouchEvent` 消费，不穿透成点击，只恢复背光并重置120秒；停止投送/onDestroy/守护 watchdog（App进程消失2秒内）恢复原亮度。实测开启按钮后8秒及自动120秒：亮度节点0、Wakefulness=Awake、投送/MPV PID不变、电视输出持续；触屏后亮度4095、日志 `touch on dark panel -> restore backlight; casting unchanged`，后续正常触控/预览恢复。底栏右侧最终为 翻转界面90 / 直接触控104 / 立即息屏82 / 断开88（gap8，x1184..1572），面板x424..1176不重叠。
 
 **息屏实现最终修正（覆盖上一段旧的 sysfs/bl_off 方案）**：真机实测直接写 `/sys/class/backlight/.../brightness=0` 不能真正关掉平板灯（用户看到亮屏但预览被跳过而冻结）；真正 `KEYCODE_SLEEP` 会让系统 Dozing 停 VD 出帧。也反编译并实测了联想游戏助手 `com.zui.game.service` 的“息屏挂机/HangUp”：`IWindowManager.enableShortPressOnPowerBehaviorToToggleScreenOnOff(true,true)` 最终调用厂商 `SurfaceControl.setDisplayPowerMode(internalDisplayToken, OFF/NORMAL)`；黑屏期间帧确实继续，但它临时改写硬件电源键策略、接管内部屏电源，需两次物理电源键恢复，还会让外接电视输出随电源键切换甚至任务跑到主屏，与扩展投送不兼容，已弃用并清理测试命令。**最终只用纯应用层黑屏挂机**：`MainActivity.sleepHostNow()` 设置本窗口 `screenBrightness=0`、显示全屏纯黑 `blackoutView` 并把 `previewSv` 设为 INVISIBLE（SurfaceView 独立合成层会穿透普通 View 遮罩）；不改系统休眠、不调用厂商电源接口、不写 sysfs。系统保持 Awake，MVPV 解码与电视输出继续，背光/系统通透性仍由厂商屏幕硬件管理。第一下触摸在 `dispatchTouchEvent` 被消费，不穿透成点击；`wakeFromSoftScreenOff()` 隐藏黑层、恢复预览 VISIBLE、恢复原窗口亮度和120秒计时。实测按钮后日志 `app blackout ON (button)`，触屏后 `touch on blackout -> hide overlay + restore preview/window brightness; casting unchanged`，预览 OCR 恢复桌面。注意：这是**软件黑屏挂机**，省去平板预览可见内容与合成，但不是硬件断电/真正关闭背光，不能达到游戏助手挂机那样的低功耗；持续投送仍耗电。早期 sysfs/host_sleep 相关守护代码不再被 App 调用。
+
+**系统息屏挂机遥控路由（2026-12-22 落地，无线真机验证）**：复用联想游戏助手同一组厂商 API，守护进程直调，遥控器/平板电源键点一次切换一次，插线无线一致。
+- 厂商 API（`Injector.hangupResolve` 反射）：`IWindowManager.enableShortPressOnPowerBehaviorToToggleScreenOnOff(enable, screenBeginningOff)`。实测语义（19:13 矩阵）：`(true,false)`=接管短按电源策略 108（面板切换而非睡眠）且**不灭屏**；`(true,true)`=接管+灭内屏（SDM SetPowerMode display=0 mode=0）；`(true,false)` 再调=点亮（mode=2）；`(false,false)`=还原策略且**面板灭时框架自动点亮**。厂商框架无 display token 访问器，`SurfaceControl.setDisplayPowerMode` 无法直接调（枚举诊断确认），全程走 WMS 这一个 binder 入口即可。
+- 路由：投送开始（App 发 `id <vd>`，vd>0）自动 `hangupArm`=(true,false)；停止投送（`id -1`）/ FIFO 关闭 / `exit_cleanup` / 守护启动 / App 进程死亡看门狗全部 `hangupHardReset`=(false,false)，不留策略残留。
+- 电源键输入：守护只读监听遥控器 event10（KEY_POWER=116，`handleRawRemoteEvent`）与平板 event0 pmic_pwrkey（独立节点，`startPowerKeyMonitor`），**不 grab 不吞键**（系统分发照常）。按下时镜像面板状态并按来源判别动作方：
+  - 平板电源键：框架始终收到 → 未插线时厂商 108 处理器亲自切换（守护只镜像）；插线时厂商 108 被吞（实测只刷亮度）→ 守护补偿 `(true, !panelOn)` 直切。
+  - 遥控电源键：pointer 独占抓取时设备被 disable、框架收不到 → 守护直切补偿；否则同平板键判别。
+  - 判别式 `vendorActs = fromTablet ? !ext : (!ext && !grabbed)`。
+- 灭屏/点亮时守护广播 `com.y700.probe.HANGUP_PANEL`（extra `on`），`MainActivity.hangupPanelReceiver` 调 `Mirror.setHostScreenOn(on)`：灭屏期跳过平板预览提交（pvAvg→0），避免预览 Surface 无人消费拖累 GL 循环；电视输出与 VD 不受影响。
+- 实测（19:17，无线，VD 322 投送中）：`id 322` → 自动 arm、`mShortPressOnPowerBehavior=108`；sendevent 模拟平板电源键 → `powerPress behavior=108` + SDM mode=0 灭屏 + 守护镜像 + App 广播 `hostScreenOn=false`；再按 → mode=2 点亮；模拟遥控电源键（event10 116）同路径；全程**无 Going to sleep / 无显示组断电 / VD 保持 ON**；挂机中遥控 OK 仍能启动 VD 上应用（19:05实测）；静态应用时 Mirror 1fps 属正常（无新帧可消费，与面板亮灭无关，播放内容同机制 60fps 见 12-21 游戏助手挂机实测）；force-stop App → `fifo closed` → hardReset → 策略还原 `SHORT_PRESS_POWER_GO_TO_SLEEP`。
+- 调试命令：`hangup_arm/disarm/toggle/press/state/wm`（见 2.1 表）。与软件黑屏（`sleepHostNow`）相互独立可叠加；页面按钮未动（用户要求先不动）。
+- 与厂商游戏助手挂机的差异：我们不经过游戏控制台、无倒计时、策略由守护全权管理；**插线时厂商 108 电源键路径被吞**（游戏助手 12-21 记录的"两次电源键恢复/电视随电源键切换/任务跑主屏"根因即此+其自动退出逻辑），本路由由守护直切补偿，插线无线对用户都是按一次切换一次。
 
 **首屏遥控焦点图（仅 HOST_HOME，已真机验证）**：`HomeView` 构造时 `setFocusable(false)`、`setFocusableInTouchMode(false)`、`setDefaultFocusHighlightEnabled(false)`——遥控由 Activity 分发，整块全屏 View 不能获得系统焦点，否则硬件方向键离开触摸模式后框架会给整页画半透明白色默认焦点高亮（实测全屏灰白罩）；`HomeView` 建立六个逻辑焦点节点：`start / res_2560x1440 / res_1920x1080 / res_3840x2160 / keep_awake / rotate_ui`，统一由 `handleRemoteKey(KeyEvent)` 处理四向与确认，`MainActivity.dispatchKeyEvent()` 仅在 `!casting && home可见` 时接管。冷启动默认焦点 `start`；白色外环+青玉光晕=遥控焦点，青玉底/边仍只表示当前生效值，OK 按下短暂加亮、抬手执行一次（方向键长按可重复移动，OK 长按不重复触发）。邻居表：start↑keep_awake、start→上次停留分辨率（默认当前生效档）；分辨率组←/→三档移动、V0←start、V2→不动、↑rotate_ui、↓keep_awake；keep_awake↑上次停留分辨率、↓start、←/→不动；rotate_ui↓上次停留分辨率、其余方向不动。OK：start→开始投送；分辨率档→只保存该档并留在本档；keep_awake→切换开关并留在本项；rotate_ui→宿主横屏翻转180°且焦点仍在 rotate_ui。支持 DPAD_CENTER/ENTER/NUMPAD_ENTER/BUTTON_A；触屏执行同一 listener 并同步焦点；回到首屏 `onHomeShown()` 清掉 OK 按下态。**输入模态白环**：`remoteFocusVisible` 冷启动默认 true；首屏处理到遥控 Back/方向/OK 时置 true 并显示白色焦点外环；任何手指 `ACTION_DOWN`（含点静态背景或控件）立即置 false、隐藏白环变为普通触摸，触摸仍可操作并同步内部焦点落点（隐藏状态下不再画环）；下一次有效遥控按键重新置 true，从触摸落点继续导航。实测修复后：冷启动 Start 外环亮像素 10128；手指触摸后降为 0；遥控右键后 Start 环为0、焦点移到 res_3840×2160 且其右缘亮像素 197→693，日志 `input mode=touch focus ring OFF` / `input mode=remote focus ring ON`。首屏阶段当时仅做 Home；投送后第二屏见下一段。真机用 `input -d0 keyevent` 验证全部方向边、分辨率选择、常亮开关、翻转界面、开始投送及触摸同步；原偏好已恢复。
 

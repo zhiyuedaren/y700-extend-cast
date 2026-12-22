@@ -27,6 +27,11 @@ import java.util.Locale;
  *   am <args>                     异步执行 am start --display <vd> --windowingMode 1 <args>
  *   am0 <args>                    异步执行 am start --display 0 <args>
  *   tprof <n>                     触控注入时延画像（0 同步 / 1 异步 / 2 异步+新时间戳）
+ *   id <vdId> (>0)                投送开始自动 arm 电源键息屏挂机路由；<=0 自动 disarm
+ *   hangup_arm / hangup_disarm    系统息屏挂机手动 arm / 硬还原（调试）
+ *   hangup_toggle / hangup_press  挂机切换（守护直切 / 模拟一次电源键路由）
+ *   hangup_state                  打印挂机路由状态
+ *   hangup_wm <0|1> <0|1>         调试：直调厂商 enableShortPress...(enable, screenBeginningOff)
  *   q / 未知指令                   忽略（守护进程常驻，不退出）
  */
 public class Injector {
@@ -82,6 +87,10 @@ public class Injector {
                         log("backlight watchdog: App process gone, restoring panel brightness");
                         setPanelBacklight(true);
                     }
+                    if (hangupArmed && !probeProcessAlive()) {
+                        log("hangup watchdog: App process gone, restoring panel/policy");
+                        hangupHardReset();
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -123,6 +132,201 @@ public class Injector {
         } catch (Throwable t) {
             log("panel backlight err on=" + on + " " + t);
         }
+    }
+
+    // ---------------- 系统息屏挂机（厂商 HAL 层灭内屏；投送/虚拟屏/解码/遥控/电视输出不断） ----------------
+    // 路由：投送期间（id>0）arm 厂商短按电源行为 108（电源短按=面板切换而非睡眠）；
+    // 守护只读监听遥控器(event10)和平板电源键(event0 pmic_pwrkey)原始按下：
+    //  - 未插外接屏且遥控未被独占抓取：厂商 108 处理器自己切换面板（实测有效），守护只镜像状态；
+    //  - 插外接屏（实测厂商 108 被吞只刷亮度）或 pointer 抓取（系统收不到该键）：守护直接
+    //    SurfaceControl.setDisplayPowerMode 补偿切换。对用户都是「点一次电源键切换一次」。
+    static final String DP_STATUS_PATH = "/sys/class/drm/card0-DP-1/status";
+    // 厂商 108 灭屏方向实测失败时改 true：无线下也由守护直切（厂商只亮不灭时不会重复翻转）
+    static final boolean HANGUP_DIRECT_ALWAYS = false;
+    static volatile boolean hangupArmed = false;  // 厂商短按电源策略 108 已接管
+    static volatile boolean hangupPanelOn = true; // 面板状态镜像（true=亮）
+    static volatile boolean hangupActive = false; // 挂机中（面板熄灭）
+    static volatile long lastPowerRawUptime = 0L;
+    static Object huWmProxy;
+    static Method huWmEnable;
+
+    /** 反射厂商 hidden API：IWindowManager.enableShortPressOnPowerBehaviorToToggleScreenOnOff(boolean, boolean)。 */
+    static boolean hangupResolve() {
+        if (huWmEnable != null) return true;
+        try {
+            Class<?> smCls = Class.forName("android.os.ServiceManager");
+            android.os.IBinder wb = (android.os.IBinder) smCls.getDeclaredMethod("getService", String.class)
+                    .invoke(null, "window");
+            Class<?> stub = Class.forName("android.view.IWindowManager$Stub");
+            huWmProxy = stub.getDeclaredMethod("asInterface", android.os.IBinder.class).invoke(null, wb);
+            huWmEnable = huWmProxy.getClass().getMethod(
+                    "enableShortPressOnPowerBehaviorToToggleScreenOnOff", boolean.class, boolean.class);
+            log("hangup api resolved: wm=" + huWmProxy.getClass().getName()
+                    + " enable=" + huWmEnable.toGenericString());
+        } catch (Throwable t) {
+            log("hangup api resolve err " + t);
+        }
+        return huWmEnable != null;
+    }
+
+    /**
+     * 厂商入口（一次 binder 调用同时管策略与面板方向，实测）：
+     * enable=true 接管短按电源策略 108（面板切换而非睡眠）；
+     * screenBeginningOff=true 灭内屏 / false 点亮内屏；
+     * enable=false 还原策略，且面板灭时 disarm 框架会自动点亮。
+     */
+    static void hangupWm(boolean enable, boolean screenBeginningOff) {
+        if (!hangupResolve()) { log("hangup wm skip: api unresolved"); return; }
+        try {
+            huWmEnable.invoke(huWmProxy, enable, screenBeginningOff);
+            log("hangup wm enable=" + enable + " screenBeginningOff=" + screenBeginningOff + " called");
+        } catch (Throwable t) {
+            log("hangup wm err " + t);
+        }
+    }
+
+    static boolean extDisplayConnected() {
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                new FileInputStream(DP_STATUS_PATH)))) {
+            String s = br.readLine();
+            return s != null && s.trim().equalsIgnoreCase("connected");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static void hangupArm() {
+        if (hangupArmed) return;
+        // (true,false)：仅接管短按电源策略=面板切换（实测不附带灭屏）
+        hangupWm(true, false);
+        hangupArmed = true;
+        hangupPanelOn = true;
+        hangupActive = false;
+        log("hangup armed: short power press = panel toggle (no sleep), ext=" + extDisplayConnected()
+                + " grabbed=" + remoteGrabWanted);
+    }
+
+    static void hangupDisarm() {
+        if (!hangupArmed) return;
+        hangupHardReset();
+    }
+
+    /** 无条件还原：策略还原（实测面板灭时 disarm 框架自动点亮）。守护启动/FIFO 关闭/彻底退出/看门狗时调用。 */
+    static void hangupHardReset() {
+        hangupWm(false, false);
+        hangupArmed = false;
+        hangupPanelOn = true;
+        hangupActive = false;
+        hangupBroadcastPanel(true);
+        log("hangup hard reset: panel ON, power policy normal");
+    }
+
+    /** 守护直接切换面板方向（插线补偿 / pointer 抓取 / 调试）：保持策略接管 + 强制方向。on=true 点亮。 */
+    static void hangupApplyDirect(boolean panelOn) {
+        hangupWm(true, !panelOn);
+    }
+
+    /**
+     * 真实电源键按下（遥控器 KEY_POWER=116 / 平板 pmic_pwrkey）：arm 后切换挂机。
+     * 镜像面板状态；厂商 108 处理器只在「框架确实收到该电源键」时动作：
+     * 平板电源键始终到框架；遥控电源键在 pointer 独占抓取（设备被 disable）时到不了框架。
+     * 厂商处理器实测：未插外接屏时亲自切换面板；插外接屏时被吞（只刷亮度）。
+     * 其余情况（插线被吞 / 遥控被抓取）由守护直接调厂商 WMS 方法补偿切换（同一 binder 入口，不经过电源键路径）。
+     */
+    static void onPowerRawPress(String src) {
+        if (!hangupArmed) return; // 未 arm：电源键保持系统正常语义（睡眠），不干预
+        long now = SystemClock.uptimeMillis();
+        if (now - lastPowerRawUptime < 250L) return;
+        lastPowerRawUptime = now;
+        hangupPanelOn = !hangupPanelOn;
+        hangupActive = !hangupPanelOn;
+        boolean ext = extDisplayConnected();
+        boolean fromTablet = !"remote".equals(src);
+        boolean vendorActs = fromTablet ? !ext : (!ext && !remoteGrabWanted);
+        if (HANGUP_DIRECT_ALWAYS) vendorActs = false;
+        if (vendorActs) {
+            log("hangup press src=" + src + " -> vendor 108 toggles panel "
+                    + (hangupPanelOn ? "ON" : "OFF") + " (mirror only)");
+        } else {
+            hangupApplyDirect(hangupPanelOn);
+            log("hangup press src=" + src + " ext=" + ext + " grabbed=" + remoteGrabWanted
+                    + " -> wm direct " + (hangupPanelOn ? "ON" : "OFF"));
+        }
+        hangupBroadcastPanel(hangupPanelOn);
+    }
+
+    /** 面板状态变化通知 App：灭屏时跳过预览提交（预览 SurfaceView 无人消费会阻塞 GL 线程连电视一起拖垮），电视输出不受影响。 */
+    static void hangupBroadcastPanel(boolean on) {
+        android.content.Intent it = new android.content.Intent("com.y700.probe.HANGUP_PANEL");
+        it.putExtra("on", on);
+        broadcastRemote(it);
+    }
+
+    // ---------------- 平板实体电源键（pmic_pwrkey，独立节点只含 KEY_POWER）原始监听 ----------------
+    static final java.util.concurrent.ConcurrentHashMap<String, Boolean> powerKeyNodes = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void monitorPowerNode(final File node, final String label) {
+        final byte[] b = new byte[24];
+        try (FileInputStream in = new FileInputStream(node)) {
+            while (true) {
+                int off = 0;
+                while (off < 24) {
+                    int n = in.read(b, off, 24 - off);
+                    if (n < 0) throw new java.io.IOException("eof");
+                    off += n;
+                }
+                // struct input_event (64-bit): timeval 16 bytes + type u16 + code u16 + value s32, little-endian.
+                int type = (b[16] & 0xFF) | ((b[17] & 0xFF) << 8);
+                int code = (b[18] & 0xFF) | ((b[19] & 0xFF) << 8);
+                int value = (b[20] & 0xFF) | ((b[21] & 0xFF) << 8) | ((b[22] & 0xFF) << 16) | (b[23] << 24);
+                if (type == 1 && code == 116 && value == 1) { // KEY_POWER down
+                    log("power key raw down node=" + label);
+                    onPowerRawPress(label);
+                }
+            }
+        } catch (Throwable t) {
+            log("power key monitor exit " + label + " " + t);
+        } finally {
+            powerKeyNodes.remove(label);
+        }
+    }
+
+    static void startPowerKeyMonitor() {
+        Thread scan = new Thread(new Runnable() {
+            @Override public void run() {
+                log("power key monitor scanning");
+                while (true) {
+                    try {
+                        File[] fs = new File("/dev/input").listFiles();
+                        if (fs != null) for (File f : fs) {
+                            if (!f.getName().startsWith("event")) continue;
+                            String name = readInputNodeName(f);
+                            String low = name.toLowerCase(Locale.ROOT);
+                            if (!(name.contains("pwrkey") || low.contains("powerkey"))) continue;
+                            final String path = f.getAbsolutePath();
+                            if (powerKeyNodes.putIfAbsent(path, Boolean.TRUE) != null) continue;
+                            log("power key monitor attach " + path + " name=" + name);
+                            final File node = f;
+                            final String label = f.getName();
+                            Thread r = new Thread(new Runnable() {
+                                @Override public void run() { monitorPowerNode(node, label); }
+                            }, "powerKey-" + f.getName());
+                            r.setDaemon(true);
+                            r.start();
+                        }
+                    } catch (Throwable t) {
+                        log("power key scan err " + t);
+                    }
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "powerKeyScan");
+        scan.setDaemon(true);
+        scan.start();
     }
 
     // ---------------- 整机负载采样（root 才能读 /proc/stat 与 kgsl sysfs） ----------------
@@ -266,6 +470,11 @@ public class Injector {
     /** 原始 EV_KEY 的统一处理：非抓取时只观察 HOME；指针模式独占抓取时把所有按键广播给 App 路由。 */
     static void handleRawRemoteEvent(int type, int code, int value, String path, String label, boolean grabbed) {
         if (type != 1) return;
+        // 电源键（遥控器 KEY_POWER=116）：投送 arm 后由守护路由为息屏挂机切换；不再广播/转发给指针引擎。
+        if (code == 116 && value == 1) {
+            onPowerRawPress("remote");
+            return;
+        }
         if (grabbed) {
             android.content.Intent k = new android.content.Intent("com.y700.probe.REMOTE_KEY");
             k.putExtra("code", code);
@@ -557,10 +766,12 @@ public class Injector {
 
         log("daemon started pid=" + android.os.Process.myPid() + " waiting fifo " + fifoPath);
         imeRecoverLeftover();
+        hangupHardReset(); // 防御：还原上次守护生命周期残留的电源策略/面板状态
         svcRegister();
         File f = new File(fifoPath);
         startPerf(f.getParentFile());
         startRemoteHomeMonitor();
+        startPowerKeyMonitor();
         while (true) {
             if (!f.exists()) {
                 Thread.sleep(500);
@@ -580,6 +791,7 @@ public class Injector {
                 log("fifo closed");
                 setRemoteGrab(false);
                 imeOff();
+                hangupHardReset();
             } catch (Throwable t) {
                 log("fifo err: " + t);
             }
@@ -631,6 +843,8 @@ public class Injector {
         } else if (cmd.equals("id") && p.length >= 2) {
             displayId = Integer.parseInt(p[1]);
             log("display=" + displayId);
+            // 投送开始（vd>0）自动 arm 电源键息屏挂机路由；停止（<=0）自动 disarm。
+            if (displayId > 0) hangupArm(); else hangupDisarm();
         } else if (cmd.equals("input_mode") && p.length >= 2) {
             boolean pointer = "pointer".equals(p[1]);
             log("input_mode=" + p[1] + " remoteGrab=" + pointer);
@@ -730,6 +944,36 @@ public class Injector {
             imeOn();
         } else if (cmd.equals("ime_off")) {
             imeOff();
+        } else if (cmd.equals("hangup_arm")) {
+            hangupArm();
+        } else if (cmd.equals("hangup_disarm")) {
+            hangupHardReset();
+        } else if (cmd.equals("hangup_toggle")) {
+            // 调试：守护直接切换（不经过电源键路由），插线/无线通用
+            hangupPanelOn = !hangupPanelOn;
+            hangupActive = !hangupPanelOn;
+            hangupApplyDirect(hangupPanelOn);
+            hangupBroadcastPanel(hangupPanelOn);
+            log("hangup toggle(direct) panelOn=" + hangupPanelOn + " active=" + hangupActive);
+        } else if (cmd.equals("hangup_press")) {
+            // 调试：模拟一次真实电源键按下（走完整路由：厂商108或插线补偿）
+            onPowerRawPress("fifo");
+        } else if (cmd.equals("hangup_state")) {
+            log("hangup state armed=" + hangupArmed + " active=" + hangupActive
+                    + " panelOn=" + hangupPanelOn + " ext=" + extDisplayConnected()
+                    + " grabbed=" + remoteGrabWanted);
+        } else if (cmd.equals("hangup_wm") && p.length >= 3) {
+            // 调试：直接调厂商 IWindowManager.enableShortPressOnPowerBehaviorToToggleScreenOnOff(enable, screenBeginningOff)
+            boolean en = "1".equals(p[1]) || "true".equals(p[1]);
+            boolean off = "1".equals(p[2]) || "true".equals(p[2]);
+            try {
+                if (hangupResolve()) {
+                    huWmEnable.invoke(huWmProxy, en, off);
+                    log("hangup wm enable=" + en + " screenBeginningOff=" + off + " called");
+                }
+            } catch (Throwable t) {
+                log("hangup wm err " + t);
+            }
         } else {
             log("unknown cmd: " + line);
         }
@@ -1045,6 +1289,7 @@ public class Injector {
     /** 首页确认彻底退出：先结束当前虚拟屏上打开的全部应用任务，再释放虚拟屏；宿主进程由 App 结束。 */
     static void exitCleanup() {
         new Thread(() -> {
+            hangupHardReset(); // 彻底退出：先还原电源策略与面板，再清理虚拟屏
             int id = activeVdId;
             if (vd != null && id > 0) {
                 log("exit_cleanup start vd=" + id);
