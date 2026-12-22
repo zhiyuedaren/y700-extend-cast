@@ -89,7 +89,6 @@ final class DeskPins {
             Item it = new Item();
             it.pkg = pkg; it.cls = cls; it.label = label == null ? pkg : label;
             cur.add(0, it);
-            if (cur.size() > 12) cur.remove(cur.size() - 1);
             changed = true;
         } else if (!pinned && found >= 0) {
             cur.remove(found);
@@ -116,7 +115,6 @@ final class DeskPins {
             it.cls = cls;
             it.label = label == null ? pkg : label;
             cur.add(0, it);
-            if (cur.size() > 12) cur.remove(cur.size() - 1);
         }
         save(c, cur);
         notifyChanged();

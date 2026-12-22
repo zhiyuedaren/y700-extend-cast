@@ -509,9 +509,9 @@ public class AppPanel extends View {
         TextPaint titlePin = fp(14, COL_JADE_SOFT, U.MED);
         TextPaint np = fp(12, 0xFF8FAEA1, U.SANS);
         String pinnedTitle = "已固定到首页";
-        String pinnedCount = pinnedKeys.size() + " / 12";
+        String pinnedCount = pinnedKeys.size() + " 个";
         float countX = 338 + titlePin.measureText(pinnedTitle) + 9f;
-        // 图标起始位置动态排在计数文字之后，留出固定间距，避免“12 / 12”被第一枚已固定应用图标压住。
+        // 固定不限量：只显示当前数量，不显示上限；图标起始位置仍动态排在计数文字之后，避免遮挡。
         float sx = countX + np.measureText(pinnedCount) + 26f;
         c.drawText(pinnedTitle, 338, 161, titlePin);
         c.drawText(pinnedCount, countX, 160, np);

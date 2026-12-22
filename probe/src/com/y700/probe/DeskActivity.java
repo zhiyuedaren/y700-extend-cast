@@ -469,7 +469,7 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             c.drawText("Y700 扩展桌面", 109, 57, U.text(16, 0xFFF3F8F5, U.BOLD));
             c.drawText("虚拟屏 3840×2160 · 60Hz", 109, 74, U.text(10.5f, 0xFF80978C, U.SANS));
             // 右侧：已固定计数 + 整理首页
-            String cnt = "已固定 " + tiles.size() + " / 12";
+            String cnt = "已固定 " + tiles.size() + " 个";
             TextPaint cp = U.text(12.5f, 0xFFA8BEB3, U.MED);
             float cntW = 14 + 15 + 7 + cp.measureText(cnt) + 14;
             String mgrLabel = editMode ? "完成" : "整理首页";
