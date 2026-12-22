@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -715,6 +716,75 @@ public class CastChrome extends View {
             c.scale(k, k);
             drawExitConfirm(c);
             c.restore();
+        } finally {
+            c.restore();
+        }
+    }
+
+    // ---------------- 电视端左侧平板音量 OSD（仅遥控调音量时短暂显示） ----------------
+    private void drawTvVolume1920(Canvas c, int percent, boolean muted) {
+        percent = Math.max(0, Math.min(100, percent));
+        boolean silent = muted || percent <= 0;
+        final float cx = 122f, L = 56f, T = 318f, W = 132f, H = 444f, R = 36f;
+        // 与 Dock 同一套石墨墨绿/青玉语言：悬浮竖胶囊叠在电视左侧，不占视频布局空间。
+        U.rr(c, L - 4f, T - 4f, W + 8f, H + 8f, R + 4f, U.stroke(0x1A4ADEA8, 9f));
+        Paint bg = U.fill(0xFFFFFFFF);
+        bg.setShader(new LinearGradient(L, T, L, T + H, new int[]{0xF4142820, 0xFA081310}, null, Shader.TileMode.CLAMP));
+        U.rr(c, L, T, W, H, R, bg);
+        U.rr(c, L + 1f, T + 1f, W - 2f, H - 2f, R - 1f, U.stroke(silent ? 0x55FF9B95 : 0x5566E6BB, 1.4f));
+
+        // 喇叭图标：上端，实心本体 + 两道声波；静音/音量为0时改暖红色并打叉。
+        float iy = 386f, size = 54f;
+        int fg = muted ? 0xFFFFADA7 : 0xFFF3F7F4;
+        Path speaker = new Path();
+        speaker.moveTo(cx - 0.36f * size, iy - 0.12f * size);
+        speaker.lineTo(cx - 0.16f * size, iy - 0.12f * size);
+        speaker.lineTo(cx + 0.06f * size, iy - 0.34f * size);
+        speaker.lineTo(cx + 0.06f * size, iy + 0.34f * size);
+        speaker.lineTo(cx - 0.16f * size, iy + 0.12f * size);
+        speaker.lineTo(cx - 0.36f * size, iy + 0.12f * size);
+        speaker.close();
+        c.drawPath(speaker, U.fill(fg));
+        int waveColor = silent ? 0xFFFFADA7 : JADE_SOFT;
+        if (muted) {
+            Paint x = U.stroke(0xFFFFADA7, 4.2f);
+            x.setStrokeCap(Paint.Cap.ROUND);
+            c.drawLine(cx + 0.19f * size, iy - 0.17f * size, cx + 0.46f * size, iy + 0.17f * size, x);
+            c.drawLine(cx + 0.46f * size, iy - 0.17f * size, cx + 0.19f * size, iy + 0.17f * size, x);
+        } else if (percent > 0) {
+            Paint wave = U.stroke(waveColor, 4.2f);
+            wave.setStrokeCap(Paint.Cap.ROUND);
+            float wc = cx + 0.08f * size;
+            c.drawArc(new RectF(wc - 0.22f * size, iy - 0.22f * size, wc + 0.22f * size, iy + 0.22f * size), -40f, 80f, false, wave);
+            c.drawArc(new RectF(wc - 0.38f * size, iy - 0.38f * size, wc + 0.38f * size, iy + 0.38f * size), -42f, 84f, false, wave);
+        }
+
+        // 竖向音量条：底到顶填充；0/静音为空槽，低音量也至少显示一小段圆头。
+        final float barW = 14f, barTop = 435f, barBottom = 653f, barH = barBottom - barTop;
+        float bx = cx - barW / 2f;
+        U.rr(c, bx, barTop, barW, barH, barW / 2f, U.fill(0x24FFFFFF));
+        if (!muted && percent > 0) {
+            float fh = Math.max(10f, barH * percent / 100f);
+            Paint fp = U.fill(JADE);
+            fp.setShader(new LinearGradient(0, barBottom - fh, 0, barBottom, new int[]{0xFF9AF4D6, 0xFF27B985}, null, Shader.TileMode.CLAMP));
+            U.rr(c, bx, barBottom - fh, barW, fh, barW / 2f, fp);
+        }
+
+        // 百分比 + 小标签，电视观看距离也能一眼读到。
+        String value = muted ? "静音" : percent + "%";
+        TextPaint pct = U.text(32f, muted ? 0xFFFFADA7 : 0xFFF3F7F4, U.BOLD);
+        pct.setTextAlign(Paint.Align.CENTER);
+        c.drawText(value, cx, 710f, pct);
+        TextPaint cap = U.text(17f, 0xFF9FB8AE, U.MED);
+        cap.setTextAlign(Paint.Align.CENTER);
+        c.drawText("平板音量", cx, 741f, cap);
+    }
+
+    /** 电视端只读音量浮层：左侧竖向胶囊，由 MainActivity 的音量键事件与最多1秒计时驱动。 */
+    public void drawTvVolume(Canvas c, int w, int h, int percent, boolean muted) {
+        if (!tvCanvasBegin(c, w, h)) return;
+        try {
+            drawTvVolume1920(c, percent, muted);
         } finally {
             c.restore();
         }

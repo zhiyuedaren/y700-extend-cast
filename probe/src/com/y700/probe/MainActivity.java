@@ -16,6 +16,7 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -91,6 +92,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     TvPresentation tvPres;
     static final String TVDOCK_TAG = "Y700TvDock";
     int tvOverlayMode = 0; // 电视宿主UI镜像：0隐藏，1纯桌面Dock，2退出投送确认
+    // 电视端左侧平板音量 OSD：只观察实体音量键+读取真实 Music 流，1秒无继续操作自动消失。
+    static final String TVVOLUME_TAG = "Y700TvVolume";
+    static final long TV_VOLUME_OSD_MS = 1000L;
+    AudioManager audioManager;
+    boolean tvVolumeOsdActive = false, tvVolumeOsdShown = false, tvVolumeOsdMuted = false;
+    int tvVolumeOsdPercent = 0, tvVolumeOsdLevel = -1, tvVolumeOsdMax = -1, tvVolumeOsdMin = -1;
+    long tvVolumeOsdUntil = 0L;
     int tvDisplayId = -1; // 当前电视输出绑定的外接屏；拔线只摘电视输出，虚拟屏/preview 继续
     boolean casting = false;
     boolean previewReady = false;
@@ -136,6 +144,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         @Override public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String action = intent.getAction();
+            if ("com.y700.probe.REMOTE_VOLUME".equals(action)) {
+                onTvRemoteVolumeKey(intent.getIntExtra("code", -1), intent.getIntExtra("value", -1));
+                return;
+            }
             if ("com.y700.probe.REMOTE_MENU".equals(action)) {
                 if (!casting || (pointer != null && pointer.active)) return;
                 int value = intent.getIntExtra("value", -1);
@@ -297,6 +309,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }
         }
         dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
             java.lang.reflect.Method g = sm.getDeclaredMethod("getService", String.class);
@@ -383,6 +396,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         try {
             IntentFilter kf = new IntentFilter("com.y700.probe.REMOTE_KEY");
             kf.addAction("com.y700.probe.REMOTE_MENU");
+            kf.addAction("com.y700.probe.REMOTE_VOLUME");
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteKeyReceiver, kf, Context.RECEIVER_EXPORTED);
             else registerReceiver(remoteKeyReceiver, kf);
         } catch (Throwable t) {
@@ -726,6 +740,109 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             h.postDelayed(this, 100);
         }
     };
+
+    // ---------------- 电视端左侧平板音量 OSD ----------------
+    boolean hasTvOutputNow() {
+        TvPresentation p = tvPres;
+        if (!casting || p == null || p.overlay == null || !tvReady || tvSurface == null) return false;
+        try { return tvSurface.isValid(); } catch (Throwable ignored) { return false; }
+    }
+
+    /** 仅电视输出且非纯桌面（App前台、指针、任务/抽屉面板等）显示；纯桌面Dock、黑屏、仅预览不显示。 */
+    boolean isTvVolumeOsdAllowed() {
+        if (!hasTvOutputNow() || softScreenOff) return false;
+        boolean pureDesktop = !vdThirdPartyForeground
+                && (remoteOwner == OWNER_TILE || remoteOwner == OWNER_CHROME)
+                && (panel == null || panel.getVisibility() != View.VISIBLE);
+        return !pureDesktop;
+    }
+
+    void invalidateTvOverlayNow() {
+        TvPresentation p = tvPres;
+        if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
+    }
+
+    final Runnable tvVolumeHideTask = new Runnable() {
+        @Override public void run() {
+            if (!tvVolumeOsdActive) return;
+            tvVolumeOsdActive = false;
+            tvVolumeOsdShown = false;
+            h.removeCallbacks(tvVolumeRefreshTask);
+            Log.i(TVVOLUME_TAG, "volume OSD hide idle_ms=" + (SystemClock.uptimeMillis() - (tvVolumeOsdUntil - TV_VOLUME_OSD_MS)) + " timeout_ms=" + TV_VOLUME_OSD_MS);
+            invalidateTvOverlayNow();
+        }
+    };
+
+    final Runnable tvVolumeRefreshTask = new Runnable() {
+        @Override public void run() {
+            if (!tvVolumeOsdActive) return;
+            refreshTvVolumeOsd();
+            if (SystemClock.uptimeMillis() < tvVolumeOsdUntil - 90L) h.postDelayed(this, 80L);
+        }
+    };
+
+    void cancelTvVolumeOsd(String why) {
+        h.removeCallbacks(tvVolumeHideTask);
+        h.removeCallbacks(tvVolumeRefreshTask);
+        if (tvVolumeOsdActive) Log.i(TVVOLUME_TAG, "volume OSD cancel reason=" + why);
+        tvVolumeOsdActive = false;
+        tvVolumeOsdShown = false;
+    }
+
+    /** 实体遥控音量键按下/长按重复：只负责显示与续期，不修改系统音量；原有系统/指针注入调整路径保持原样。 */
+    void onTvRemoteVolumeKey(int rawCode, int value) {
+        if (rawCode != 114 && rawCode != 115 && rawCode != 113) return;
+        if (value != 1 && value != 2) return;
+        if (!casting || softScreenOff) return;
+        if (!hasTvOutputNow()) {
+            Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " ignored reason=no_tv_output casting=" + casting + " tvReady=" + tvReady);
+            return;
+        }
+        if (!isTvVolumeOsdAllowed()) {
+            Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " ignored reason=pure_desktop owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        boolean refresh = tvVolumeOsdActive;
+        tvVolumeOsdActive = true;
+        tvVolumeOsdUntil = now + TV_VOLUME_OSD_MS;
+        h.removeCallbacks(tvVolumeHideTask);
+        h.postDelayed(tvVolumeHideTask, TV_VOLUME_OSD_MS);
+        h.removeCallbacks(tvVolumeRefreshTask);
+        // 系统音量条/VD注入是异步的：稍等真实 AudioManager 值落盘再绘制，之后每80ms校准到本次操作结束。
+        h.postDelayed(tvVolumeRefreshTask, refresh ? 35L : 65L);
+        Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " value=" + value + " action=" + (refresh ? "extend" : "show") + " timeout_ms=" + TV_VOLUME_OSD_MS + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+    }
+
+    void refreshTvVolumeOsd() {
+        if (!tvVolumeOsdActive) return;
+        try {
+            if (audioManager == null) audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            int stream = AudioManager.STREAM_MUSIC;
+            int cur = audioManager.getStreamVolume(stream);
+            int max = audioManager.getStreamMaxVolume(stream);
+            int min = Build.VERSION.SDK_INT >= 28 ? audioManager.getStreamMinVolume(stream) : 0;
+            boolean muted = audioManager.isStreamMute(stream);
+            int pct = max <= min ? 0 : Math.round((cur - min) * 100f / (max - min));
+            boolean changed = !tvVolumeOsdShown || pct != tvVolumeOsdPercent || muted != tvVolumeOsdMuted || cur != tvVolumeOsdLevel;
+            tvVolumeOsdLevel = cur;
+            tvVolumeOsdMax = max;
+            tvVolumeOsdMin = min;
+            tvVolumeOsdMuted = muted;
+            tvVolumeOsdPercent = pct;
+            tvVolumeOsdShown = true;
+            if (changed) {
+                Log.i(TVVOLUME_TAG, "volume OSD " + (muted ? "muted" : pct + "%") + " level=" + cur + " range=[" + min + ".." + max + "]");
+                invalidateTvOverlayNow();
+            }
+        } catch (Throwable t) {
+            Log.i(TVVOLUME_TAG, "volume OSD refresh err " + t);
+        }
+    }
+
+    boolean shouldDrawTvVolumeOsd() {
+        return tvVolumeOsdActive && tvVolumeOsdShown && isTvVolumeOsdAllowed();
+    }
 
     /** 由 MainActivity.dispatchKeyEvent 或 VD 的 DeskActivity.dispatchKeyEvent 调用，保证无论系统焦点在哪个屏都按同一归属处理。 */
     boolean handleSecondScreenKey(KeyEvent ev) {
@@ -1387,6 +1504,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(castTick);
         h.removeCallbacks(castScreenIdle);
         h.removeCallbacks(tvOverlayWatch);
+        cancelTvVolumeOsd("stopCasting");
         restorePanelIfSoftOff("stopCasting");
         releaseCastWakeLock();
         panel.setVisibility(View.GONE);
@@ -2057,6 +2175,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(homeTick);
         h.removeCallbacks(castScreenIdle);
         h.removeCallbacks(tvOverlayWatch);
+        cancelTvVolumeOsd("onDestroy");
         restorePanelIfSoftOff("onDestroy");
         releaseCastWakeLock();
         try {
@@ -2170,16 +2289,19 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (w <= 0 || h <= 0) return;
             if (chrome.isExitConfirmVisible()) {
                 chrome.drawTvExitConfirm(canvas, w, h);
-                return;
+            } else {
+                int mode = computeTvOverlayMode();
+                if (mode == 3 && panel != null) {
+                    // 抽屉/任务栏最高优先：无论底层是纯桌面还是App前台，都在电视全屏显示同一份面板。
+                    panel.drawTvOverlay(canvas, w, h);
+                } else if (mode == 1) {
+                    chrome.drawTvDock(canvas, w, h);
+                }
             }
-            int mode = computeTvOverlayMode();
-            if (mode == 3 && panel != null) {
-                // 抽屉/任务栏最高优先：无论底层是纯桌面还是App前台，都在电视全屏显示同一份面板。
-                panel.drawTvOverlay(canvas, w, h);
-                return;
+            // 音量条是瞬时操作反馈，叠在App/面板/确认框之上；纯桌面模式不画。
+            if (shouldDrawTvVolumeOsd()) {
+                chrome.drawTvVolume(canvas, w, h, tvVolumeOsdPercent, tvVolumeOsdMuted);
             }
-            if (mode != 1) return;
-            chrome.drawTvDock(canvas, w, h);
         }
     }
 

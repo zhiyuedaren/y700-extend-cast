@@ -273,6 +273,15 @@ public class Injector {
             broadcastRemote(k);
             if (value == 1) log("remote raw KEY code=" + code + " down node=" + path + " -> REMOTE_KEY");
         }
+        // 实体音量键：无论当前是否 pointer 抓取，都把每次按下/长按重复旁路广播给宿主，用于电视端只读音量 OSD。
+        // 115=KEY_VOLUMEUP,114=KEY_VOLUMEDOWN,113=KEY_MUTE；系统原有的音量调整路径不变。
+        if ((code == 114 || code == 115 || code == 113) && (value == 1 || value == 2)) {
+            android.content.Intent v = new android.content.Intent("com.y700.probe.REMOTE_VOLUME");
+            v.putExtra("code", code);
+            v.putExtra("value", value);
+            broadcastRemote(v);
+            if (value == 1) log("remote raw volume code=" + code + " down node=" + path + " -> REMOTE_VOLUME");
+        }
         // 实体菜单键在这把遥控器上实际是 KEY_COMPOSE(127) scan0x65；部分遥控器也可能是 KEY_MENU(139)。
         // pointer 模式由 REMOTE_KEY 交给 PointerController 统一计时；原生/未配置模式在此旁路广播给宿主做全局长按判定。
         if (!grabbed && (code == 127 || code == 139) && (value == 0 || value == 1 || value == 2)) {
