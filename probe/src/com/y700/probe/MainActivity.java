@@ -64,6 +64,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     int menuMetaState = 0;
 
     Handler h = new Handler(Looper.getMainLooper());
+    PointerController pointer;
     DisplayManager dm;
     SharedPreferences prefs;
 
@@ -113,6 +114,20 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             Log.i("Y700Nav", "raw remote HID house key broadcast while casting=" + casting);
             if (!casting) return;
             performHomeKey("remote HID house key");
+        }
+    };
+
+    // pointer 模式下守护独占抓取遥控器后回传的原始按键：只交给当前指针路由消费。
+    final BroadcastReceiver remoteKeyReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || !"com.y700.probe.REMOTE_KEY".equals(intent.getAction())) return;
+            if (!casting || pointer == null) return;
+            AppInputRouter.Route r = AppInputRouter.active();
+            if (r == null || r.mode != AppInputRouter.MODE_POINTER) return;
+            int code = intent.getIntExtra("code", -1);
+            int value = intent.getIntExtra("value", -1);
+            boolean used = pointer.handleRawKey(code, value);
+            if (!used) Log.i(PointerController.TAG, "raw key not consumed code=" + code + " value=" + value + " active=" + pointer.active + " suspended=" + pointer.suspended);
         }
     };
 
@@ -238,6 +253,14 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         current = this;
+        pointer = new PointerController(this, new PointerController.Listener() {
+            @Override public void onPointerShortMenu() {
+                if (vdThirdPartyForeground || remoteOwner == OWNER_APP) Bridge.send("key " + KeyEvent.KEYCODE_MENU + " 0");
+            }
+            @Override public void onPointerMenuLong() {
+                openTasksFromMenu();
+            }
+        });
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 getWindow().setDecorFitsSystemWindows(false);
@@ -301,6 +324,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             else registerReceiver(remoteHomeReceiver, hf);
         } catch (Throwable t) {
             log("remote home receiver fail " + t);
+        }
+        try {
+            IntentFilter kf = new IntentFilter("com.y700.probe.REMOTE_KEY");
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteKeyReceiver, kf, Context.RECEIVER_EXPORTED);
+            else registerReceiver(remoteKeyReceiver, kf);
+        } catch (Throwable t) {
+            log("remote key receiver fail " + t);
         }
         Bridge.connect(getApplicationContext());
         refreshHome();
@@ -530,6 +560,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (dd != null && dd.desk != null && dd.desk.dialogOpen) dd.desk.cancelRemoveDialogForTasks();
         castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
+        if (pointer != null) pointer.suspendForOverlay("long MENU tasks");
         chrome.hideRemoteFocus();
         if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
         setRemoteOwner(OWNER_CHROME, "long MENU -> tasks");
@@ -745,6 +776,21 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         Log.i("Y700Nav", "cast exit canceled; continue casting owner=chrome");
     }
 
+    /** 统一 App 路由入口：判定模式并同步切换指针控制器；TV_NATIVE/UNCONFIGURED 不启动指针。 */
+    AppInputRouter.Route enterAppRoute(String pkg, String cls, String label, String source) {
+        AppInputRouter.Route r = AppInputRouter.enterApp(this, pkg, cls, label, source);
+        if (pointer != null) {
+            if (r.mode == AppInputRouter.MODE_POINTER) pointer.activate(r.label);
+            else pointer.deactivate("route=" + r.modeName());
+        }
+        return r;
+    }
+
+    void leaveAppRoute(String why) {
+        if (pointer != null) pointer.deactivate(why);
+        AppInputRouter.clear(this, why);
+    }
+
     /** 所有进入 owner=APP 的按键统一先问 AppInputRouter：原生透传 / 未配置兜底 / 未来指针与语义引擎。 */
     boolean forwardKeyToVd(KeyEvent ev) {
         int code = ev.getKeyCode(), action = ev.getAction();
@@ -791,7 +837,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void onDeskReady(DeskActivity d) {
         if (!casting || d == null || d.desk == null || !d.desk.remoteTileLoaded()) return;
         vdThirdPartyForeground = false;
-        AppInputRouter.clear(this, "desk_ready");
+        leaveAppRoute("desk_ready");
         if (remoteOwner == OWNER_STARTING || remoteOwner == OWNER_RETURNING || remoteOwner == OWNER_APP) {
             enterBaseRemote(d, "desk ready");
         } else if (remoteOwner == OWNER_TILE) {
@@ -812,7 +858,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         remoteTileOkHeld = false;
         if (tile instanceof DeskActivity.Tile) {
             DeskActivity.Tile t = (DeskActivity.Tile) tile;
-            AppInputRouter.enterApp(this, t.pkg, t.cls, t.label, "desk_tile");
+            enterAppRoute(t.pkg, t.cls, t.label, "desk_tile");
         }
         if (d != null && d.desk != null) d.desk.remoteHide();
         chrome.hideRemoteFocus();
@@ -1111,7 +1157,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
         casting = true;
-        AppInputRouter.clear(this, "start_casting");
+        leaveAppRoute("start_casting");
         castExitBackArmedUntil = 0L;
         exitCastPrepared = false;
         h.removeCallbacks(menuLongTask);
@@ -1174,7 +1220,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
-        AppInputRouter.clear(this, "stop_casting");
+        leaveAppRoute("stop_casting");
         castExitBackArmedUntil = 0L;
         h.removeCallbacks(menuLongTask);
         menuHeld = false; menuLongFired = false;
@@ -1366,7 +1412,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             vdThirdPartyForeground = true;
             if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
             chrome.hideRemoteFocus();
-            AppInputRouter.enterApp(MainActivity.this, item.pkg, item.cls, item.label, "drawer_or_task_switch");
+            enterAppRoute(item.pkg, item.cls, item.label, "drawer_or_task_switch");
             setRemoteOwner(OWNER_APP, "drawer launch");
             Recents.add(MainActivity.this, item.pkg, item.cls, item.label);
             Bridge.send("am -n " + item.pkg + "/" + item.cls);
@@ -1380,6 +1426,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             remoteTileOkHeld = false;
             if (!casting) return;
             if (vdThirdPartyForeground && panel != null && !panel.tasksEmptiedByPanel) {
+                if (pointer != null) pointer.resumeAfterOverlay("tasks closed -> pointer app foreground");
                 chrome.hideRemoteFocus();
                 setRemoteOwner(OWNER_APP, "drawer closed -> vd app still foreground");
                 return;
@@ -1863,6 +1910,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         try {
             unregisterReceiver(remoteHomeReceiver);
+        } catch (Throwable ignored) {
+        }
+        try {
+            unregisterReceiver(remoteKeyReceiver);
         } catch (Throwable ignored) {
         }
         h.removeCallbacks(dbgBeat);

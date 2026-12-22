@@ -253,6 +253,35 @@ public class Injector {
         }
     }
 
+    static void broadcastRemote(android.content.Intent it) {
+        try {
+            it.setPackage("com.y700.probe");
+            it.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            ctx().sendBroadcast(it);
+        } catch (Throwable t) {
+            log("remote HID broadcast err " + t);
+        }
+    }
+
+    /** 原始 EV_KEY 的统一处理：非抓取时只观察 HOME；指针模式独占抓取时把所有按键广播给 App 路由。 */
+    static void handleRawRemoteEvent(int type, int code, int value, String path, String label, boolean grabbed) {
+        if (type != 1) return;
+        if (grabbed) {
+            android.content.Intent k = new android.content.Intent("com.y700.probe.REMOTE_KEY");
+            k.putExtra("code", code);
+            k.putExtra("value", value);
+            broadcastRemote(k);
+            if (value == 1) log("remote raw KEY code=" + code + " down node=" + path + " -> REMOTE_KEY");
+        }
+        if (value == 1 && (code == 102 || code == 172)) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastRemoteHomeRawUptime < 250L) return;
+            lastRemoteHomeRawUptime = now;
+            log("remote HID house raw code=" + code + " node=" + path + " name=" + label + " -> broadcast REMOTE_HOME");
+            broadcastRemote(new android.content.Intent("com.y700.probe.REMOTE_HOME"));
+        }
+    }
+
     static void monitorRemoteHomeNode(final File node, final String label) {
         final String path = node.getAbsolutePath();
         final byte[] b = new byte[24];
@@ -268,24 +297,163 @@ public class Injector {
                 int type = (b[16] & 0xFF) | ((b[17] & 0xFF) << 8);
                 int code = (b[18] & 0xFF) | ((b[19] & 0xFF) << 8);
                 int value = (b[20] & 0xFF) | ((b[21] & 0xFF) << 8) | ((b[22] & 0xFF) << 16) | (b[23] << 24);
-                if (type == 1 && value == 1 && (code == 102 || code == 172)) {
-                    long now = SystemClock.uptimeMillis();
-                    if (now - lastRemoteHomeRawUptime < 250L) continue;
-                    lastRemoteHomeRawUptime = now;
-                    log("remote HID house raw code=" + code + " node=" + path + " name=" + label + " -> broadcast REMOTE_HOME");
-                    try {
-                        android.content.Intent it = new android.content.Intent("com.y700.probe.REMOTE_HOME").setPackage("com.y700.probe");
-                        it.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
-                        ctx().sendBroadcast(it);
-                    } catch (Throwable t) {
-                        log("remote HID broadcast err " + t);
-                    }
-                }
+                handleRawRemoteEvent(type, code, value, path, label, remoteGrabWanted);
             }
         } catch (Throwable t) {
             log("remote HID monitor exit " + path + " " + t);
         } finally {
             remoteHomeNodes.remove(path);
+        }
+    }
+
+    // ---------------- 指针模式：root 独占抓取遥控器（EVIOCGRAB），把普通方向/OK 交给 App 指针引擎 ----------------
+    static final int EVIOCGRAB = 0x40044590;
+    static final Object remoteGrabLock = new Object();
+    static volatile boolean remoteGrabWanted = false;
+    static final java.util.ArrayList<RemoteGrab> remoteGrabs = new java.util.ArrayList<>();
+    static Method osIoctlInt;
+    static boolean osIoctlResolved = false;
+
+    static final class RemoteGrab {
+        java.io.FileDescriptor fd;
+        String path;
+        Thread reader;
+        volatile boolean released;
+    }
+
+    static synchronized int evdevIoctlInt(java.io.FileDescriptor fd, int request, int arg) throws Exception {
+        if (!osIoctlResolved) {
+            osIoctlResolved = true;
+            try {
+                Class<?> os = Class.forName("android.system.Os");
+                StringBuilder sigs = new StringBuilder();
+                for (Method m : os.getDeclaredMethods()) {
+                    if (!m.getName().toLowerCase(Locale.ROOT).contains("ioctl")) continue;
+                    sigs.append(m.getName()).append('(');
+                    for (Class<?> c : m.getParameterTypes()) sigs.append(c.getName()).append(',');
+                    sigs.append(") ");
+                    Class<?>[] pt = m.getParameterTypes();
+                    if ("ioctlInt".equals(m.getName()) && pt.length == 3 && pt[0] == java.io.FileDescriptor.class && pt[1] == int.class && (pt[2] == int.class || pt[2].getName().equals("android.util.MutableInt"))) {
+                        m.setAccessible(true);
+                        osIoctlInt = m;
+                    }
+                }
+                log("remote grab ioctl candidates=[" + sigs + "] chosen=" + (osIoctlInt == null ? "null" : osIoctlInt));
+                for (String cn : new String[]{"libcore.io.Linux", "libcore.io.Libcore", "libcore.io.ForwardingOs", "dalvik.system.VMRuntime", "android.hardware.input.InputManagerGlobal"}) {
+                    try {
+                        Class<?> cc = Class.forName(cn);
+                        StringBuilder ss = new StringBuilder();
+                        for (Method m : cc.getDeclaredMethods()) {
+                            String ln = m.getName().toLowerCase(Locale.ROOT);
+                            if (ln.contains("ioctl") || ln.contains("inputdevice") || ln.contains("hiddenapi") || ln.contains("setenabled")) {
+                                ss.append(m.getName()).append('(');
+                                for (Class<?> c : m.getParameterTypes()) ss.append(c.getName()).append(',');
+                                ss.append(") ");
+                            }
+                        }
+                        log("remote grab probe " + cn + " => " + ss);
+                    } catch (Throwable tt) {
+                        log("remote grab probe " + cn + " err " + tt);
+                    }
+                }
+            } catch (Throwable t) {
+                log("remote grab ioctl resolve err " + t);
+            }
+        }
+        if (osIoctlInt == null) throw new IllegalStateException("Os.ioctlInt unavailable");
+        Object r;
+        if (osIoctlInt.getParameterTypes()[2] == int.class) {
+            r = osIoctlInt.invoke(null, fd, request, arg);
+        } else {
+            Class<?> mc = Class.forName("android.util.MutableInt");
+            java.lang.reflect.Constructor<?> ctor = mc.getConstructor(int.class);
+            Object mi = ctor.newInstance(arg);
+            r = osIoctlInt.invoke(null, fd, request, mi);
+            log("remote grab ioctl MutableInt result value=" + mc.getField("value").get(mi));
+        }
+        return r instanceof Integer ? (Integer) r : 0;
+    }
+
+    static java.util.ArrayList<File> remoteInputNodes() {
+        java.util.ArrayList<File> out = new java.util.ArrayList<>();
+        try {
+            File[] fs = new File("/dev/input").listFiles();
+            if (fs != null) for (File f : fs) {
+                if (!f.getName().startsWith("event")) continue;
+                String name = readInputNodeName(f);
+                String low = name.toLowerCase(Locale.ROOT);
+                if (name.contains("遥控") || low.contains("remote")) out.add(f);
+            }
+        } catch (Throwable t) {
+            log("remote grab scan err " + t);
+        }
+        return out;
+    }
+
+    static final java.util.ArrayList<Integer> remoteDisabledIds = new java.util.ArrayList<>();
+    static Method imGetIds, imGetDevice, imDisableDevice, imEnableDevice;
+
+    static void resolveInputDeviceMethods() throws Exception {
+        if (imDisableDevice != null) return;
+        if (im == null) throw new IllegalStateException("InputManagerGlobal instance null");
+        Class<?> cls = im.getClass();
+        imGetIds = cls.getDeclaredMethod("getInputDeviceIds"); imGetIds.setAccessible(true);
+        imGetDevice = cls.getDeclaredMethod("getInputDevice", int.class); imGetDevice.setAccessible(true);
+        imDisableDevice = cls.getDeclaredMethod("disableInputDevice", int.class); imDisableDevice.setAccessible(true);
+        imEnableDevice = cls.getDeclaredMethod("enableInputDevice", int.class); imEnableDevice.setAccessible(true);
+    }
+
+    static void releaseRemoteGrabLocked(String why) {
+        remoteGrabWanted = false; // 先停回传，再恢复系统分发
+        for (Integer id : remoteDisabledIds) {
+            try {
+                resolveInputDeviceMethods();
+                imEnableDevice.invoke(im, id);
+                log("remote suppress released deviceId=" + id + " reason=" + why);
+            } catch (Throwable t) {
+                log("remote suppress enable FAIL id=" + id + " err=" + t);
+            }
+        }
+        remoteDisabledIds.clear();
+    }
+
+    /**
+     * input_mode pointer：通过 InputManagerGlobal.disableInputDevice 让系统停止把该遥控器按键送给焦点 App；
+     * 守护已有的原始 evdev 监视 fd 继续读取并广播给指针引擎。原生模式再 enableInputDevice 恢复。
+     * 当前设备 ART 不暴露三参数 Os.ioctlInt，故不用 EVIOCGRAB；此路径需真机验证禁用后原始 fd 是否仍持续收到事件。
+     */
+    static void setRemoteGrab(boolean want) {
+        synchronized (remoteGrabLock) {
+            if (!want) {
+                if (remoteGrabWanted || !remoteDisabledIds.isEmpty()) releaseRemoteGrabLocked("mode_native");
+                return;
+            }
+            if (remoteGrabWanted && !remoteDisabledIds.isEmpty()) return;
+            remoteGrabWanted = true;
+            try {
+                resolveInputDeviceMethods();
+                int[] ids = (int[]) imGetIds.invoke(im);
+                if (ids != null) for (int id : ids) {
+                    try {
+                        android.view.InputDevice d = (android.view.InputDevice) imGetDevice.invoke(im, id);
+                        if (d == null) continue;
+                        String name = d.getName() == null ? "" : d.getName();
+                        String low = name.toLowerCase(Locale.ROOT);
+                        if (!(name.contains("遥控") || low.contains("remote"))) continue;
+                        imDisableDevice.invoke(im, id);
+                        remoteDisabledIds.add(id);
+                        log("remote suppress OK deviceId=" + id + " name=" + name + " mode=pointer");
+                    } catch (Throwable t) {
+                        log("remote suppress device id=" + id + " err=" + t);
+                    }
+                }
+            } catch (Throwable t) {
+                log("remote suppress FAIL err=" + t);
+            }
+            if (remoteDisabledIds.isEmpty()) {
+                remoteGrabWanted = false;
+                log("remote suppress requested but no remote input device disabled");
+            }
         }
     }
 
@@ -365,6 +533,7 @@ public class Injector {
                     }
                 }
                 log("fifo closed");
+                setRemoteGrab(false);
                 imeOff();
             } catch (Throwable t) {
                 log("fifo err: " + t);
@@ -417,6 +586,10 @@ public class Injector {
         } else if (cmd.equals("id") && p.length >= 2) {
             displayId = Integer.parseInt(p[1]);
             log("display=" + displayId);
+        } else if (cmd.equals("input_mode") && p.length >= 2) {
+            boolean pointer = "pointer".equals(p[1]);
+            log("input_mode=" + p[1] + " remoteGrab=" + pointer);
+            setRemoteGrab(pointer);
         } else if (cmd.equals("mm") && p.length >= 3) {
             mouseHover(Float.parseFloat(p[1]), Float.parseFloat(p[2]));
         } else if (cmd.equals("mc") && p.length >= 3) {

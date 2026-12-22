@@ -72,6 +72,7 @@ final class AppInputRouter {
         Route old = active;
         if (old == null) return;
         active = null;
+        if (old.mode == MODE_POINTER) Bridge.send("input_mode native");
         Log.i(TAG, "LEAVE app=" + old.label + " pkg=" + old.pkg + " mode=" + old.modeName() + " reason=" + why);
     }
 
@@ -150,6 +151,8 @@ final class AppInputRouter {
     static Route enterApp(Context c, String pkg, String cls, String label, String source) {
         Route r = resolve(c, pkg, cls, label, source);
         active = r;
+        // 指针模式：root 守护独占抓取实体遥控器并回传原始键；其他模式确保释放，恢复系统直接分发。
+        Bridge.send(r.mode == MODE_POINTER ? "input_mode pointer" : "input_mode native");
         Log.i(TAG, "ENTER source=" + source + " app=" + r.label + " pkg=" + r.pkg + " activity=" + r.cls
                 + " mode=" + r.modeName() + " reason=" + r.reason
                 + (r.configuredValue == null ? "" : " configured=" + r.configuredValue)

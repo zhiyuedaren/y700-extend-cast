@@ -54,6 +54,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     volatile boolean trusted;
 
     int tex, prog, aPos, aTex, uMtx, sTexLoc;
+    int curProg, curPos, curColor;
+    FloatBuffer curBuf;
+    volatile boolean pointerVisible;
+    volatile float pointerX, pointerY;
     FloatBuffer quad;
     final float[] mtx = new float[16];
     volatile boolean running;
@@ -86,6 +90,18 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     public void setHostScreenOn(boolean on) {
         hostScreenOn = on;
+    }
+
+    /** 万能指针：由 Mirror 在预览与电视两路 EGL 画面上同帧绘制高对比箭头（VD 像素坐标）。 */
+    public void setPointer(float x, float y) {
+        pointerX = x; pointerY = y; pointerVisible = true;
+        if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
+    }
+
+    public void clearPointer() {
+        if (!pointerVisible) return;
+        pointerVisible = false;
+        if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
     public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi) {
@@ -246,6 +262,20 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         aTex = GLES20.glGetAttribLocation(prog, "aTex");
         uMtx = GLES20.glGetUniformLocation(prog, "uMtx");
         sTexLoc = GLES20.glGetUniformLocation(prog, "sTex");
+
+        String cvs = "attribute vec2 aP; void main(){ gl_Position = vec4(aP, 0.0, 1.0); }";
+        String cfs = "precision mediump float; uniform vec4 uColor; void main(){ gl_FragColor = uColor; }";
+        int cv = compile(GLES20.GL_VERTEX_SHADER, cvs);
+        int cf = compile(GLES20.GL_FRAGMENT_SHADER, cfs);
+        curProg = GLES20.glCreateProgram();
+        GLES20.glAttachShader(curProg, cv);
+        GLES20.glAttachShader(curProg, cf);
+        GLES20.glLinkProgram(curProg);
+        GLES20.glGetProgramiv(curProg, GLES20.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("cursor link: " + GLES20.glGetProgramInfoLog(curProg));
+        curPos = GLES20.glGetAttribLocation(curProg, "aP");
+        curColor = GLES20.glGetUniformLocation(curProg, "uColor");
+        curBuf = ByteBuffer.allocateDirect(6 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
         float[] q = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
         quad = ByteBuffer.allocateDirect(q.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -443,9 +473,37 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aTex);
+        drawPointer(w, h, vx, vy, vw, vh);
         long ts = SystemClock.elapsedRealtimeNanos();
         EGL14.eglSwapBuffers(dpy, s);
         lastSwapNs = SystemClock.elapsedRealtimeNanos() - ts;
+    }
+
+    void drawPointer(int w, int h, int vx, int vy, int vw, int vh) {
+        if (!pointerVisible || curProg == 0) return;
+        float scale = Math.max(1.0f, Math.max(20f, w / 70f) / 24f);
+        float px = vx + pointerX / W * vw;
+        float py = vy + pointerY / H * vh;
+        // 外黑描边三角形 + 内白箭头，保证亮/暗/视频画面上都清晰可见。
+        drawPointerTriangle(w, h, px, py, scale, new float[]{-1f, -1f, -1f, 23f, 19f, 18f}, 0.02f, 0.02f, 0.025f, 1f);
+        drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.97f, 0.98f, 0.98f, 1f);
+    }
+
+    void drawPointerTriangle(int w, int h, float px, float py, float scale, float[] o, float r, float g, float b, float a) {
+        curBuf.clear();
+        for (int i = 0; i < 3; i++) {
+            float sx = px + o[i * 2] * scale;
+            float sy = py + o[i * 2 + 1] * scale;
+            curBuf.put(sx / w * 2f - 1f);
+            curBuf.put(1f - sy / h * 2f);
+        }
+        curBuf.position(0);
+        GLES20.glUseProgram(curProg);
+        GLES20.glVertexAttribPointer(curPos, 2, GLES20.GL_FLOAT, false, 0, curBuf);
+        GLES20.glEnableVertexAttribArray(curPos);
+        GLES20.glUniform4f(curColor, r, g, b, a);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+        GLES20.glDisableVertexAttribArray(curPos);
     }
 
     void releaseAll() {
