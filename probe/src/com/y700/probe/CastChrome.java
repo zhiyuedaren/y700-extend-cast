@@ -21,7 +21,7 @@ import java.util.Locale;
  *  - y=900..1002（对应真机 194px 高）是整块石墨底控制台，只有一行，全部垂直居中：
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
- *      右侧：翻转界面 / 直接触控（唯一输入方式）/ 立即息屏 / 断开（90/104/82/88×78）；触控板入口已移除
+ *      右侧：翻转界面 / 立即息屏 / 断开（90/82/88×78）；触控板与恒亮无意义的“直接触控”入口均已移除
  * 电视端不经过本 View，保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
@@ -80,11 +80,9 @@ public class CastChrome extends View {
     final RectF rDisc = new RectF();
     final RectF rRotate = new RectF();
     final RectF rSleep = new RectF();
-    final RectF rBtnDirect = new RectF();
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
 
     final String[] navLabels = {"返回", "主页", "多任务", "应用"};
-    final String directLabel = "直接触控";
 
     public CastChrome(Context c) {
         super(c);
@@ -141,14 +139,13 @@ public class CastChrome extends View {
             x += 90f + gap;
         }
 
-        // 右侧四颗：翻转界面90 / 直接触控104 / 立即息屏82 / 断开88，gap8；总宽388，位于1184..1572。
-        // 触控板入口已移除，直接触控恒为唯一输入方式。
+        // 右侧三颗：翻转界面90 / 立即息屏82 / 断开88，gap8；总宽276，靠右位于1296..1572。
+        // 恒亮无操作的“直接触控”按钮已移除，腾出的空间留给中部遥测面板。
         float gapR = 8f;
         float right = DW - 28f;
         rDisc.set(right - 88f, top, right, top + h);
         rSleep.set(rDisc.left - gapR - 82f, top, rDisc.left - gapR, top + h);
-        rBtnDirect.set(rSleep.left - gapR - 104f, top, rSleep.left - gapR, top + h);
-        rRotate.set(rBtnDirect.left - gapR - 90f, top, rBtnDirect.left - gapR, top + h);
+        rRotate.set(rSleep.left - gapR - 90f, top, rSleep.left - gapR, top + h);
     }
 
     void bar(Canvas c, float x, float y, float w, float pct, int color) {
@@ -453,8 +450,7 @@ public class CastChrome extends View {
             lt.setTextAlign(Paint.Align.LEFT);
         }
 
-        // 右侧：直接触控（唯一输入方式，恒高亮）/ 翻转界面 / 断开
-        drawModeButton(c, rBtnDirect, directLabel, true, true, pressed == 4);
+        // 右侧：翻转界面 / 立即息屏 / 断开（直接触控恒亮占位按钮已移除）
 
         // 翻转界面（手动切换横屏朝向）
         RectF rr = rRotate;
@@ -492,33 +488,13 @@ public class CastChrome extends View {
         dt.setTextAlign(Paint.Align.LEFT);
     }
 
-    void drawModeButton(Canvas c, RectF r, String label, boolean isDirect, boolean active, boolean press) {
-        if (active) {
-            Paint p = U.fill(0xFFFFFFFF);
-            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, new int[]{0xFF73EDC1, 0xFF42D8A1}, null, Shader.TileMode.CLAMP));
-            U.rr(c, r.left, r.top, r.width(), r.height(), 20f, p);
-            if (press) U.rr(c, r.left, r.top, r.width(), r.height(), 20f, U.fill(0x14052017));
-        } else {
-            U.rr(c, r.left, r.top, r.width(), r.height(), 20f, U.fill(press ? 0x264ADEA8 : 0x0FFFFFFF));
-            U.rr(c, r.left, r.top, r.width(), r.height(), 20f, U.stroke(press ? 0x804ADEA8 : 0x13FFFFFF, 1f));
-        }
-        int fg = active ? INK : (press ? JADE_SOFT : 0xFFDDE9E3);
-        float cx = r.centerX(), iy = r.top + 27f;
-        if (isDirect) U.iconTouch(c, cx, iy, 26f, fg);
-        else U.iconTouchpad(c, cx, iy, 26f, fg);
-        TextPaint lt = U.text(14.5f, fg, active ? U.MED : U.MED);
-        lt.setTextAlign(Paint.Align.CENTER);
-        c.drawText(label, cx, r.top + 60f, lt);
-        lt.setTextAlign(Paint.Align.LEFT);
-    }
-
     void drawMetrics(Canvas c) {
         // 两行紧凑状态面板：上排 输出 / 帧率 / 旁路充电标志；下排 渲染 / GPU / CPU / 内存（带细进度条）。
-        // 面板 424..1176、y910..994；不遮挡左侧导航和右侧翻转/触控/断开按钮。
-        final float L = 424f, R = 1176f, T = 910f, B = 994f;
+        // 移除“直接触控”后，面板向右扩展使用腾出的空间：424..1276、y910..994，距右侧翻转按钮20px。
+        final float L = 424f, R = 1276f, T = 910f, B = 994f;
         U.rr(c, L, T, R - L, B - T, 20f, U.fill(0x0BFFFFFF));
         U.rr(c, L, T, R - L, B - T, 20f, U.stroke(0x12FFFFFF, 1f));
-        final float x0 = 444f, x1 = 1160f;
+        final float x0 = 444f, x1 = 1260f;
         TextPaint lab = U.text(12.5f, MUTED, U.SANS);
         TextPaint unit = U.text(13f, MUTED, U.SANS);
 
@@ -605,7 +581,6 @@ public class CastChrome extends View {
 
     int hit(float x, float y) {
         for (int i = 0; i < 4; i++) if (rNav[i].contains(x, y)) return i;
-        if (rBtnDirect.contains(x, y)) return 4;
         if (rDisc.contains(x, y)) return 6;
         if (rRotate.contains(x, y)) return 7;
         if (rSleep.contains(x, y)) return 8;
@@ -623,7 +598,6 @@ public class CastChrome extends View {
             case 1: listener.onHome(); break;
             case 2: listener.onRecents(); break;
             case 3: listener.onApps(); break;
-            case 4: break; // 只有直接触控模式，点击不再切换
             case 6: listener.onDisconnect(); break;
             case 7: listener.onRotateUi(); break;
             case 8: listener.onSleepNow(); break;

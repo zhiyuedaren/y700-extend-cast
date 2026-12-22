@@ -673,19 +673,15 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         boolean hasTiles = d != null && d.desk != null && d.desk.remoteTileLoaded() && d.desk.remoteTileCount() > 0;
         if (code == KeyEvent.KEYCODE_BACK) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-                long now = SystemClock.uptimeMillis();
-                chrome.showRemoteFocus(chrome.remoteFocusHandler());
-                if (castExitBackArmedUntil > 0L && now <= castExitBackArmedUntil) {
-                    openCastExitConfirm("back twice within 2s");
-                } else {
-                    castExitBackArmedUntil = now + CAST_EXIT_BACK_WINDOW_MS;
-                    toast("再次按返回键可退出投屏");
-                    Log.i("Y700Nav", "back armed: press Back again within 2000ms (until=" + castExitBackArmedUntil + ")");
-                }
+                handleDesktopBackExit("back key", true);
             }
             return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
-        if (action == KeyEvent.ACTION_DOWN) castExitBackArmedUntil = 0L;
+        if (action == KeyEvent.ACTION_DOWN) {
+            // 底栏“返回”按钮可用遥控 OK 连续点两次；第二次 OK-DOWN 不能清掉第一次留下的2秒窗口。
+            boolean dockBackAgain = HomeView.isOkKey(code) && chrome.remoteFocusHandler() == 0;
+            if (!dockBackAgain) castExitBackArmedUntil = 0L;
+        }
         if (code == KeyEvent.KEYCODE_DPAD_UP) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
                 if (hasTiles) {
@@ -708,6 +704,20 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
         return chrome.handleRemoteKey(ev);
+    }
+
+    /** 桌面模式的返回统一走这里：第一次仅提示并启动2秒窗口，窗口内第二次才打开退出投屏二次确认。 */
+    void handleDesktopBackExit(String source, boolean revealRing) {
+        long now = SystemClock.uptimeMillis();
+        if (revealRing) chrome.showRemoteFocus(chrome.remoteFocusHandler());
+        if (castExitBackArmedUntil > 0L && now <= castExitBackArmedUntil) {
+            Log.i("Y700Nav", "desktop back second press within 2s source=" + source);
+            openCastExitConfirm(source + " twice within 2s");
+        } else {
+            castExitBackArmedUntil = now + CAST_EXIT_BACK_WINDOW_MS;
+            toast("再次按返回键可退出投屏");
+            Log.i("Y700Nav", "back armed source=" + source + ": press/click again within 2000ms (until=" + castExitBackArmedUntil + ")");
+        }
     }
 
     void openCastExitConfirm(String why) {
@@ -801,7 +811,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void onChromeFingerDown(int h) {
         if (!casting) return;
         if (chrome != null) chrome.onChromeFingerDown(h); // 同步手指落点到 CastChrome.remoteFocus，并隐藏遥控白环
-        castExitBackArmedUntil = 0L;
+        // 连续点底栏“返回”按钮（handler=0）要保留第一次的2秒确认窗口；触摸其他底栏按钮才清除。
+        if (h != 0) castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
         if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
         setRemoteOwner(OWNER_CHROME, "finger on host chrome");
@@ -1252,7 +1263,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     final CastChrome.Listener chromeListener = new CastChrome.Listener() {
         @Override
         public void onBack() {
-            Bridge.send("key 4");
+            boolean desktopMode = !vdThirdPartyForeground && remoteOwner != OWNER_APP;
+            if (desktopMode && casting) {
+                // 桌面模式下左下角返回不再向VD空发Back：与底座物理Back/断开相同，两次点击后进入退出投屏二次确认。
+                Log.i("Y700Nav", "dock Back button in desktop mode -> arm/confirm exit");
+                handleDesktopBackExit("dock back button", false);
+            } else {
+                castExitBackArmedUntil = 0L;
+                Log.i("Y700Nav", "dock Back forwarded to foreground VD app");
+                Bridge.send("key 4");
+            }
         }
 
         @Override

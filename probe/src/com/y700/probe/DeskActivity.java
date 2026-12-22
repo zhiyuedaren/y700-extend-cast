@@ -576,14 +576,16 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 float thumbW = Math.max(40, trackW * 1224 / total);
                 U.rr(c, tx + (trackW - thumbW) * (scrollX / maxScrollX), ty, thumbW, 5, 2.5f, U.fill(0xB84ADEA8));
             }
-            // 提示胶囊
-            String hint = editMode ? "点图标右上角 − 可移除快捷方式 · 移除前仍会确认" : "长按图标只打开确认，不会直接把应用移出首页";
-            TextPaint hp = U.text(13.5f, editMode ? 0xFFFFD08C : 0xFFA9BDB3, U.SANS);
-            float hw = 18 + 17 + 8 + hp.measureText(hint) + 19;
-            U.rr(c, 640 - hw / 2, 570, hw, 43, 22, U.fill(0xC2070F0C));
-            U.rr(c, 640 - hw / 2, 570, hw, 43, 22, U.stroke(editMode ? 0x44F2B866 : 0x2B7BEBC2, 1));
-            U.iconPin(c, 640 - hw / 2 + 18 + 8, 591.5f, 16, editMode ? 0xFFF2B866 : COL_JADE_SOFT());
-            c.drawText(hint, 640 - hw / 2 + 18 + 17 + 8, 596, hp);
+            // 提示胶囊：普通桌面不显示“长按图标…”提示；仅整理模式保留移除操作说明。
+            if (editMode) {
+                String hint = "点图标右上角 − 可移除快捷方式 · 移除前仍会确认";
+                TextPaint hp = U.text(13.5f, 0xFFFFD08C, U.SANS);
+                float hw = 18 + 17 + 8 + hp.measureText(hint) + 19;
+                U.rr(c, 640 - hw / 2, 570, hw, 43, 22, U.fill(0xC2070F0C));
+                U.rr(c, 640 - hw / 2, 570, hw, 43, 22, U.stroke(0x44F2B866, 1));
+                U.iconPin(c, 640 - hw / 2 + 18 + 8, 591.5f, 16, 0xFFF2B866);
+                c.drawText(hint, 640 - hw / 2 + 18 + 17 + 8, 596, hp);
+            }
             // 页脚
             c.drawCircle(66, 680, 3, U.fill(0xFF4ADEA8));
             c.drawText("扩展投送 · 平板预览与电视同步显示", 78, 685, U.text(12, 0xFF7D978A, U.SANS));
