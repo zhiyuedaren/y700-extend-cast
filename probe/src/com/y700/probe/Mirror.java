@@ -282,7 +282,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         if (ok[0] == 0) throw new RuntimeException("cursor link: " + GLES20.glGetProgramInfoLog(curProg));
         curPos = GLES20.glGetAttribLocation(curProg, "aP");
         curColor = GLES20.glGetUniformLocation(curProg, "uColor");
-        curBuf = ByteBuffer.allocateDirect(6 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        curBuf = ByteBuffer.allocateDirect(64 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
         float[] q = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
         quad = ByteBuffer.allocateDirect(q.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -486,34 +486,45 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         lastSwapNs = SystemClock.elapsedRealtimeNanos() - ts;
     }
 
+    // YoloMouse 风格经典鼠标箭头：大号亮粉填充 + 粗黑描边 + 浅粉高光；滚动模式换高亮青绿以区分状态。
+    static final float[] POINTER_OUTLINE = {0f, 0f, 0f, 32f, 7.6f, 25.4f, 12.6f, 36f, 18.0f, 34f, 13.5f, 22.5f, 24.0f, 22.5f};
+    static final float[] POINTER_FILL = {2.8f, 3.8f, 2.8f, 26.0f, 7.6f, 21.3f, 11.4f, 30.3f, 14.8f, 29.0f, 11.5f, 19.7f, 19.4f, 19.7f};
+    static final float[] POINTER_GLOSS = {4.4f, 7.2f, 4.4f, 19.8f, 9.4f, 18.5f};
+
     void drawPointer(int w, int h, int vx, int vy, int vw, int vh) {
         if (!pointerVisible || curProg == 0) return;
-        float scale = Math.max(1.0f, Math.max(20f, w / 70f) / 24f);
+        float scale = Math.max(0.95f, w / 1600f);
         float px = vx + pointerX / W * vw;
         float py = vy + pointerY / H * vh;
-        // 外黑描边三角形 + 内白箭头，保证亮/暗/视频画面上都清晰可见。
-        drawPointerTriangle(w, h, px, py, scale, new float[]{-1f, -1f, -1f, 23f, 19f, 18f}, 0.02f, 0.02f, 0.025f, 1f);
+        drawPointerFan(w, h, px, py, scale, POINTER_OUTLINE, 0.035f, 0.005f, 0.045f, 1f);
         if (pointerStyle == 1) {
-            drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.29f, 0.87f, 0.66f, 1f);
+            drawPointerFan(w, h, px, py, scale, POINTER_FILL, 0.25f, 0.95f, 0.68f, 1f);
+            drawPointerFan(w, h, px, py, scale, POINTER_GLOSS, 0.76f, 1.0f, 0.90f, 1f);
         } else {
-            drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.97f, 0.98f, 0.98f, 1f);
+            drawPointerFan(w, h, px, py, scale, POINTER_FILL, 1.0f, 0.10f, 0.56f, 1f);
+            drawPointerFan(w, h, px, py, scale, POINTER_GLOSS, 1.0f, 0.60f, 0.82f, 1f);
         }
     }
 
-    void drawPointerTriangle(int w, int h, float px, float py, float scale, float[] o, float r, float g, float b, float a) {
+    /** 7 顶点经典鼠标轮廓用扇形三角剖分（顶点0为所有三角形的公共尖端），一次 GL_TRIANGLES 填满。 */
+    void drawPointerFan(int w, int h, float px, float py, float scale, float[] o, float r, float g, float b, float a) {
         curBuf.clear();
-        for (int i = 0; i < 3; i++) {
-            float sx = px + o[i * 2] * scale;
-            float sy = py + o[i * 2 + 1] * scale;
-            curBuf.put(sx / w * 2f - 1f);
-            curBuf.put(1f - sy / h * 2f);
+        int n = o.length / 2;
+        for (int i = 1; i < n - 1; i++) {
+            for (int k = 0; k < 3; k++) {
+                int vi = k == 0 ? 0 : (k == 1 ? i : i + 1);
+                float sx = px + o[vi * 2] * scale;
+                float sy = py + o[vi * 2 + 1] * scale;
+                curBuf.put(sx / w * 2f - 1f);
+                curBuf.put(1f - sy / h * 2f);
+            }
         }
         curBuf.position(0);
         GLES20.glUseProgram(curProg);
         GLES20.glVertexAttribPointer(curPos, 2, GLES20.GL_FLOAT, false, 0, curBuf);
         GLES20.glEnableVertexAttribArray(curPos);
         GLES20.glUniform4f(curColor, r, g, b, a);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, (n - 2) * 3);
         GLES20.glDisableVertexAttribArray(curPos);
     }
 

@@ -32,13 +32,19 @@ final class PointerController {
     static final float SCROLL_MAX = 0.095f;
     static final float SCROLL_COAST = 0.88f;
     static final float SCROLL_MIN = 0.004f;
+    // 普通指针平滑跟随：方向键只移动目标点，显示位置约60Hz插值追上目标，点击/拖动前先落点。
+    static final long POINTER_TICK_MS = 16L;
+    static final float POINTER_FOLLOW = 0.48f;
 
     final MainActivity host;
     final Listener listener;
     final Handler h;
     boolean active, suspended, dragging;
     int W, H;
-    float x, y;
+    float x, y, targetX, targetY;
+    boolean moveAnimRunning;
+    int animFrames = 0;
+    long animStartUptime = 0L;
     float step;
     int holdDir = -1;
     int repeatCount = 0;
@@ -65,6 +71,7 @@ final class PointerController {
         H = host.mirror != null ? host.mirror.H : (host.resolutionIdx == 2 ? 2160 : (host.resolutionIdx == 1 ? 1080 : 1440));
         x = W / 2f;
         y = H / 2f;
+        targetX = x; targetY = y; moveAnimRunning = false;
         step = Math.max(24f, W / 72f);
         active = true;
         suspended = false;
@@ -78,6 +85,7 @@ final class PointerController {
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(pointerAnimTick);
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "POINTER ON app=" + label + " screen=" + W + "x" + H + " start=" + x + "," + y + " step=" + step);
         host.toast("指针模式：方向键移动 · OK点击 · 长按OK拖动");
@@ -92,6 +100,8 @@ final class PointerController {
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(pointerAnimTick);
+        moveAnimRunning = false;
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
@@ -111,6 +121,9 @@ final class PointerController {
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(pointerAnimTick);
+        moveAnimRunning = false;
+        targetX = x; targetY = y;
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
@@ -150,13 +163,59 @@ final class PointerController {
         else if (code == 106) dx = 1f;   // KEY_RIGHT
         else return;
         float dist = step * factor;
-        x = Math.max(0f, Math.min(W - 1f, x + dx * dist));
-        y = Math.max(0f, Math.min(H - 1f, y + dy * dist));
-        sendHover(why);
-        if (dragging) sendTouch(android.view.MotionEvent.ACTION_MOVE, dragDownTime, SystemClock.uptimeMillis());
-        Log.i(TAG, "pointer move code=" + code + " factor=" + String.format(Locale.US, "%.2f", factor)
-                + " -> " + Math.round(x) + "," + Math.round(y) + " dragging=" + dragging + " (" + why + ")");
+        targetX = Math.max(0f, Math.min(W - 1f, targetX + dx * dist));
+        targetY = Math.max(0f, Math.min(H - 1f, targetY + dy * dist));
+        Log.i(TAG, "pointer target code=" + code + " factor=" + String.format(Locale.US, "%.2f", factor)
+                + " -> " + Math.round(targetX) + "," + Math.round(targetY) + " dragging=" + dragging + " (" + why + ")");
+        if (!moveAnimRunning) {
+            moveAnimRunning = true;
+            animFrames = 0;
+            animStartUptime = SystemClock.uptimeMillis();
+            h.removeCallbacks(pointerAnimTick);
+            h.postDelayed(pointerAnimTick, 0L);
+        }
     }
+
+    void emitPointer(boolean touchMove) {
+        Bridge.sendQuiet(String.format(Locale.US, "mm %.1f %.1f", x, y));
+        if (host.mirror != null) host.mirror.setPointer(x, y);
+        if (touchMove && dragging) sendTouch(android.view.MotionEvent.ACTION_MOVE, dragDownTime, SystemClock.uptimeMillis());
+    }
+
+    /** 点击/进入滚动/开始拖动前，把显示位置落到最终目标，避免平滑跟随途中产生坐标偏差。 */
+    void settlePointer(String why) {
+        h.removeCallbacks(pointerAnimTick);
+        moveAnimRunning = false;
+        boolean changed = Math.abs(targetX - x) > 0.01f || Math.abs(targetY - y) > 0.01f;
+        x = targetX; y = targetY;
+        if (changed) {
+            emitPointer(false);
+            Log.i(TAG, "pointer settle " + Math.round(x) + "," + Math.round(y) + " reason=" + why);
+        }
+    }
+
+    final Runnable pointerAnimTick = new Runnable() {
+        @Override public void run() {
+            if (!active || suspended) {
+                moveAnimRunning = false;
+                return;
+            }
+            float dx = targetX - x, dy = targetY - y;
+            if (Math.abs(dx) < 0.45f && Math.abs(dy) < 0.45f) {
+                x = targetX; y = targetY; moveAnimRunning = false;
+                emitPointer(true);
+                Log.i(TAG, "pointer settle " + Math.round(x) + "," + Math.round(y) + " reason=follow_done frames=" + animFrames
+                        + " ms=" + (SystemClock.uptimeMillis() - animStartUptime));
+                return;
+            }
+            x += dx * POINTER_FOLLOW;
+            y += dy * POINTER_FOLLOW;
+            animFrames++;
+            if (animFrames <= 2) Log.i(TAG, "pointer anim frame=" + animFrames + " -> " + String.format(Locale.US, "%.1f,%.1f", x, y));
+            emitPointer(true);
+            h.postDelayed(this, POINTER_TICK_MS);
+        }
+    };
 
     final Runnable repeatTask = new Runnable() {
         @Override public void run() {
@@ -187,6 +246,7 @@ final class PointerController {
 
     void beginDrag() {
         if (dragging) return;
+        settlePointer("begin_drag");
         dragging = true;
         dragDownTime = SystemClock.uptimeMillis();
         sendTouch(android.view.MotionEvent.ACTION_DOWN, dragDownTime, dragDownTime);
@@ -203,6 +263,7 @@ final class PointerController {
     }
 
     void click() {
+        settlePointer("click");
         Bridge.send(String.format(Locale.US, "mc %.1f %.1f", x, y));
         Log.i(TAG, "POINTER CLICK at " + Math.round(x) + "," + Math.round(y));
     }
@@ -210,6 +271,7 @@ final class PointerController {
     void enterScrollMode(String source) {
         if (!active || suspended || scrollMode) return;
         if (dragging) endDrag("enter scroll mode");
+        settlePointer("enter_scroll");
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(repeatTask);
         okDown = false; okLongFired = false; holdDir = -1; streak = 0;
@@ -217,7 +279,7 @@ final class PointerController {
         scrollDir = -1; scrollVel = 0f; scrollSum = 0f; scrollEvents = 0;
         if (host.mirror != null) host.mirror.setPointerStyle(1);
         Log.i(TAG, "SCROLL MODE ON source=" + source + " at=" + Math.round(x) + "," + Math.round(y));
-        host.toast("滚动模式：按住上下键平滑滚动 · 返回/语音键退出");
+        host.toast("滚动模式：按住四向键平滑滚动 · 返回/语音键退出");
     }
 
     void exitScrollMode(String source) {
@@ -241,6 +303,18 @@ final class PointerController {
         if (was) Log.i(TAG, "scroll stop reason=" + why + " events=" + scrollEvents + " sum=" + String.format(Locale.US, "%.3f", scrollSum));
     }
 
+    String scrollDirName(int dir) {
+        if (dir == 103) return "UP";
+        if (dir == 108) return "DOWN";
+        if (dir == 105) return "LEFT";
+        if (dir == 106) return "RIGHT";
+        return "?";
+    }
+
+    boolean isScrollDirection(int code) {
+        return code == 103 || code == 108 || code == 105 || code == 106;
+    }
+
     void startScrollHold(int dir, String why) {
         if (!scrollMode || !active || suspended) return;
         boolean restart = !scrollHeld || scrollDir != dir;
@@ -251,7 +325,7 @@ final class PointerController {
             scrollEvents = 0;
         }
         scrollHeld = true;
-        Log.i(TAG, "scroll hold start dir=" + (dir == 103 ? "UP" : "DOWN") + " why=" + why + " at=" + Math.round(x) + "," + Math.round(y));
+        Log.i(TAG, "scroll hold start dir=" + scrollDirName(dir) + " why=" + why + " at=" + Math.round(x) + "," + Math.round(y));
         if (!scrollTickerRunning) {
             scrollTickerRunning = true;
             h.removeCallbacks(scrollTick);
@@ -262,7 +336,7 @@ final class PointerController {
     void releaseScrollHold(int dir) {
         if (!scrollMode || !scrollHeld || scrollDir != dir) return;
         scrollHeld = false;
-        Log.i(TAG, "scroll release -> inertia dir=" + (dir == 103 ? "UP" : "DOWN") + " v=" + String.format(Locale.US, "%.4f", scrollVel));
+        Log.i(TAG, "scroll release -> inertia dir=" + scrollDirName(dir) + " v=" + String.format(Locale.US, "%.4f", scrollVel));
     }
 
     final Runnable scrollTick = new Runnable() {
@@ -280,13 +354,19 @@ final class PointerController {
                     return;
                 }
             }
-            // Up(raw103)显示上方内容→滚轮正方向；Down(raw108)往下浏览→滚轮负方向。x/y为当前指针位置。
-            float v = scrollDir == 103 ? scrollVel : -scrollVel;
-            Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f 0", x, y, v));
+            // 实测横竖轴方向约定不同：AXIS_VSCROLL 负值向下/后续内容；AXIS_HSCROLL 正值向右/后续内容（网易爆米花“最近观看”实测）。
+            // 所以 Down→v负、Up→v正；Right→h正、Left→h负，保证方向键指向哪边就滚向哪边。
+            float v = 0f, hs = 0f;
+            if (scrollDir == 103) v = scrollVel;
+            else if (scrollDir == 108) v = -scrollVel;
+            else if (scrollDir == 106) hs = scrollVel;
+            else if (scrollDir == 105) hs = -scrollVel;
+            Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f %.4f", x, y, v, hs));
             scrollEvents++;
             scrollSum += scrollVel;
             if (scrollEvents == 1) {
-                Log.i(TAG, "scroll tick first v=" + String.format(Locale.US, "%.4f", v) + " at=" + Math.round(x) + "," + Math.round(y) + " interval=" + SCROLL_TICK_MS + "ms");
+                Log.i(TAG, "scroll tick first dir=" + scrollDirName(scrollDir) + " v=" + String.format(Locale.US, "%.4f", v)
+                        + " h=" + String.format(Locale.US, "%.4f", hs) + " at=" + Math.round(x) + "," + Math.round(y) + " interval=" + SCROLL_TICK_MS + "ms");
             }
             h.postDelayed(this, SCROLL_TICK_MS);
         }
@@ -294,7 +374,7 @@ final class PointerController {
 
     boolean handleDir(int code, int value) {
         if (scrollMode) {
-            if (code == 103 || code == 108) {
+            if (isScrollDirection(code)) {
                 if (value == 1) startScrollHold(code, "dpad");
                 else if (value == 0) releaseScrollHold(code);
             }
