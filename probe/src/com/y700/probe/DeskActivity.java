@@ -94,6 +94,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         MainActivity m = MainActivity.current;
         if (m != null) {
+            // HOME 房子键最高优先级：无论 VD 当前焦点/owner，都按一次回主页普通模式。
+            if (m.casting && m.handleHomeKey(event)) return true;
             // MENU 即使在 DeskActivity 聚焦、或 owner=app 守卫之前也必须先缓冲：短按给 App，长按全局呼出运行中。
             if (m.casting && m.handleMenuKey(event)) return true;
             // APP 前台的按键若由宿主转发，会再注入 VD 给第三方 App；此时桌面绝不能再次转发形成回环。
@@ -390,6 +392,21 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             dialogOpen = false; pendingRemove = null; dialogRemoteVisible = false; dialogRemotePressed = false;
             invalidate();
             android.util.Log.i(RTAG, "remove confirm dismissed by long MENU -> tasks");
+        }
+
+        /** HOME 房子键全局主页：退出整理/管理焦点/移除确认/遥控按压态，回到普通桌面（焦点由 enterBaseRemote 恢复）。 */
+        void remoteHomeNormalize() {
+            boolean wasEdit = editMode, wasManage = remoteManage, wasDialog = dialogOpen, wasRing = remoteVisible || remotePressed;
+            h.removeCallbacks(longPressTask);
+            pressed = null; moved = false; longPressed = false;
+            editMode = false;
+            remoteManage = false; remoteManagePressed = false;
+            remoteVisible = false; remotePressed = false;
+            dialogOpen = false; pendingRemove = null;
+            dialogRemoteVisible = false; dialogRemotePressed = false;
+            invalidate();
+            android.util.Log.i(RTAG, "HOME reset desktop normal: wasEdit=" + wasEdit + " wasManage=" + wasManage
+                    + " wasDialog=" + wasDialog + " wasRing=" + wasRing + " tile=" + remoteTile + "/" + tiles.size());
         }
 
         boolean remoteReveal() {

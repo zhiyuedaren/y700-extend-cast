@@ -400,6 +400,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // 第二屏：HOME 房子键无论何页面/何模态/何 owner，都只执行一次“回主页普通模式”。
+        if (casting && handleHomeKey(event)) return true;
         // 第二屏：MENU 先进入缓冲判定（短按给 App 菜单，长按全局呼出运行中），不直接透传给第三方。
         if (casting && handleMenuKey(event)) return true;
         // 首屏遥控器/手柄数字键：只接管四向与确认/Back；Home/Menu/音量/电源等保持系统语义。
@@ -408,6 +410,50 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         if (casting && handleSecondScreenKey(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    /** 房子键单按：第二屏全局最高优先级，按下沿触发一次，长按重复/抬手只消费不重复回主页。 */
+    boolean handleHomeKey(KeyEvent ev) {
+        if (ev.getKeyCode() != KeyEvent.KEYCODE_HOME) return false;
+        int action = ev.getAction();
+        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+            Log.i("Y700Nav", "HOME key click -> home mode owner=" + OWNER_NAMES[remoteOwner]
+                    + " vdApp=" + vdThirdPartyForeground + " panel=" + (panel != null && panel.getVisibility() == View.VISIBLE)
+                    + " softOff=" + softScreenOff);
+            performHomeKey("HOME key");
+        }
+        return true;
+    }
+
+    /** 与底栏主页按钮同一条回收路径：关闭抽屉/任务栏/确认模态，退整理与遥控态，必要时经VD把桌面带回前台。 */
+    void performHomeKey(String source) {
+        if (!casting) return;
+        boolean fromApp = vdThirdPartyForeground || remoteOwner == OWNER_APP;
+        if (softScreenOff) wakeFromSoftScreenOff();
+        if (chrome.isExitConfirmVisible()) chrome.closeExitConfirm();
+        DeskActivity dd = DeskActivity.current;
+        if (dd != null && dd.desk != null) dd.desk.remoteHomeNormalize();
+        if (panel != null && panel.getVisibility() == View.VISIBLE) {
+            panel.hideOverlay();
+            updatePreviewPaused();
+        }
+        castExitBackArmedUntil = 0L;
+        remoteTileOkHeld = false;
+        chrome.hideRemoteFocus();
+        if (dd != null && dd.desk != null) dd.desk.remoteHide();
+        Bridge.send("am -n com.y700.probe/.DeskActivity");
+        if (fromApp) {
+            setRemoteOwner(OWNER_RETURNING, source + " from app -> desk");
+            h.postDelayed(() -> {
+                if (casting && remoteOwner == OWNER_RETURNING) {
+                    vdThirdPartyForeground = false;
+                    enterBaseRemote(DeskActivity.current, source + " fallback");
+                }
+            }, 450);
+        } else {
+            enterBaseRemote(DeskActivity.current, source + " -> desktop home");
+        }
+        Log.i("Y700Nav", "home mode executed source=" + source + " fromApp=" + fromApp + " owner=" + OWNER_NAMES[remoteOwner]);
     }
 
     final Runnable menuLongTask = new Runnable() {
@@ -1185,16 +1231,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onHome() {
-            boolean fromApp = vdThirdPartyForeground || remoteOwner == OWNER_APP;
-            chrome.hideRemoteFocus();
-            if (fromApp) {
-                setRemoteOwner(OWNER_RETURNING, "chrome home");
-                h.postDelayed(() -> {
-                    if (casting && remoteOwner == OWNER_RETURNING) enterBaseRemote(DeskActivity.current, "home fallback");
-                }, 450);
-            }
-            Bridge.send("am -n com.y700.probe/.DeskActivity");
-            if (!fromApp) enterBaseRemote(DeskActivity.current, "chrome home already desktop");
+            performHomeKey("chrome home");
         }
 
         @Override
@@ -1631,6 +1668,30 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         refreshBeat();
         h.removeCallbacks(homeTick);
         h.post(homeTick);
+    }
+
+    /**
+     * 系统 HOME 在框架层被截走，普通 Activity 的 dispatchKeyEvent 收不到。
+     * 投送期间宿主被 HOME 带到平板桌面前会回调 onUserLeaveHint：立刻执行一次“主页模式”并把宿主拉回前台。
+     * 首屏未投送（casting=false）完全不干预，系统 HOME 保持原语义。
+     */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!casting) return;
+        Log.i("Y700Nav", "system HOME/leave hint while casting -> reclaim host and perform home mode");
+        performHomeKey("system HOME");
+        try {
+            Intent back = new Intent(this, MainActivity.class);
+            back.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(back);
+        } catch (Throwable t) {
+            Log.i("Y700Nav", "reclaim host startActivity failed: " + t);
+        }
+        // root 守护兜底把宿主任务明确带回 display 0（am0 固定 --display 0；不能落到当前VD）。
+        h.postDelayed(() -> {
+            if (casting) Bridge.send("am0 -n com.y700.probe/.MainActivity");
+        }, 120);
     }
 
     @Override
