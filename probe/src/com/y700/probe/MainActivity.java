@@ -55,6 +55,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     boolean remoteTileOkHeld = false;
     boolean vdThirdPartyForeground = false; // 独立于 remoteOwner：触摸宿主底栏会改 owner，但前台仍是 TV App，Home 必须先回桌面
     int panelReturnHandler = 3;
+    static final long CAST_EXIT_BACK_WINDOW_MS = 2000L;
+    long castExitBackArmedUntil = 0L; // 底栏第一次Back提示后，仅2秒内第二次Back或断开按钮进入退出确认
+    boolean exitCastPrepared = false; // 已确认退出，允许真正执行stopCasting
 
     Handler h = new Handler(Looper.getMainLooper());
     DisplayManager dm;
@@ -435,6 +438,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }
             return false;
         }
+        // 退出投屏确认框：无论之前 owner 是图标、底栏还是 App 前台，都先交给宿主模态框。
+        if (chrome.isExitConfirmVisible()) return chrome.handleExitConfirmKey(ev);
         if (remoteOwner == OWNER_APP) return forwardKeyToVd(ev);
         if (remoteOwner == OWNER_TILE) return handleTileRemoteKey(ev);
         if (remoteOwner == OWNER_CHROME) return handleChromeRemoteKey(ev);
@@ -446,6 +451,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         DeskActivity d = DeskActivity.current;
         if (d == null || d.desk == null || !d.desk.remoteTileLoaded()) return true;
         int code = ev.getKeyCode(), action = ev.getAction();
+        if (action == KeyEvent.ACTION_DOWN) castExitBackArmedUntil = 0L;
         int dir = HomeView.directionOf(code);
         if (dir >= 0) {
             if (action == KeyEvent.ACTION_DOWN && !remoteTileOkHeld) {
@@ -484,9 +490,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         if (code == KeyEvent.KEYCODE_BACK) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-                // 桌面根页面：Back 不退出投送；显示/回到默认图标焦点即可。
-                d.desk.remoteReveal();
-                Log.i("Y700Nav", "Back on desktop root consumed");
+                // 第二屏：焦点在桌面图标时，Back 把遥控焦点交给宿主底栏（锚点“应用”）。
+                d.desk.remoteHide();
+                chrome.showRemoteFocus(3);
+                setRemoteOwner(OWNER_CHROME, "back from tile -> apps");
             }
             return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
@@ -497,21 +504,27 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int code = ev.getKeyCode(), action = ev.getAction();
         DeskActivity d = DeskActivity.current;
         boolean hasTiles = d != null && d.desk != null && d.desk.remoteTileLoaded() && d.desk.remoteTileCount() > 0;
-        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_BACK) {
+        if (code == KeyEvent.KEYCODE_BACK) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-                if (hasTiles && code == KeyEvent.KEYCODE_DPAD_UP) {
+                long now = SystemClock.uptimeMillis();
+                chrome.showRemoteFocus(chrome.remoteFocusHandler());
+                if (castExitBackArmedUntil > 0L && now <= castExitBackArmedUntil) {
+                    openCastExitConfirm("back twice within 2s");
+                } else {
+                    castExitBackArmedUntil = now + CAST_EXIT_BACK_WINDOW_MS;
+                    toast("再次按返回键可退出投屏");
+                    Log.i("Y700Nav", "back armed: press Back again within 2000ms (until=" + castExitBackArmedUntil + ")");
+                }
+            }
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+        }
+        if (action == KeyEvent.ACTION_DOWN) castExitBackArmedUntil = 0L;
+        if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                if (hasTiles) {
                     chrome.hideRemoteFocus();
                     setRemoteOwner(OWNER_TILE, "chrome up");
                     d.desk.remoteSetFocus(d.desk.remoteTile, true);
-                } else if (code == KeyEvent.KEYCODE_BACK) {
-                    if (hasTiles) {
-                        chrome.hideRemoteFocus();
-                        setRemoteOwner(OWNER_TILE, "chrome back cancels");
-                        d.desk.remoteSetFocus(d.desk.remoteTile, true);
-                    } else {
-                        // 无图标：底栏就是底座根界面，Back 仅保证白环可见并停留。
-                        chrome.showRemoteFocus(chrome.remoteFocusHandler());
-                    }
                 } else {
                     chrome.showRemoteFocus(chrome.remoteFocusHandler());
                 }
@@ -523,6 +536,31 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
         return chrome.handleRemoteKey(ev);
+    }
+
+    void openCastExitConfirm(String why) {
+        castExitBackArmedUntil = 0L;
+        remoteTileOkHeld = false;
+        chrome.openExitConfirm();
+        Log.i("Y700Nav", "cast exit confirm requested reason=" + why + "; default=focus_continue");
+    }
+
+    /** 真正确认退出投屏后才允许执行原来的断开逻辑；并清理虚拟屏任务。 */
+    void onCastExitConfirmed() {
+        Log.i("Y700Nav", "cast exit CONFIRMED by user");
+        exitCastPrepared = true;
+        try {
+            stopCasting("已断开扩展投送");
+        } finally {
+            exitCastPrepared = false;
+        }
+    }
+
+    void onCastExitCanceled() {
+        if (!casting) return;
+        castExitBackArmedUntil = 0L;
+        setRemoteOwner(OWNER_CHROME, "exit cast canceled");
+        Log.i("Y700Nav", "cast exit canceled; continue casting owner=chrome");
     }
 
     /** 宿主焦点在平板时，把 TV App 按键转成守护的 VD 注入；系统直接把按键送给 VD 时则原样到达 App。 */
@@ -564,6 +602,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void onDeskTileLaunched(DeskActivity d, Object tile) {
         if (!casting) return;
+        castExitBackArmedUntil = 0L;
         vdThirdPartyForeground = true;
         remoteTileOkHeld = false;
         if (d != null && d.desk != null) d.desk.remoteHide();
@@ -573,6 +612,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void onDeskFingerDown(DeskActivity d, int tileIndex) {
         if (!casting || d == null || d.desk == null) return;
+        castExitBackArmedUntil = 0L;
         if (tileIndex >= 0 && d.desk.remoteTileCount() > 0) d.desk.remoteTile = tileIndex;
         if (d.desk.remoteTileCount() > 0) {
             remoteTileOkHeld = false;
@@ -583,6 +623,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void onChromeFingerDown(int h) {
         if (!casting) return;
+        if (chrome != null) chrome.onChromeFingerDown(h); // 同步手指落点到 CastChrome.remoteFocus，并隐藏遥控白环
+        castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
         if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
         setRemoteOwner(OWNER_CHROME, "finger on host chrome");
@@ -859,6 +901,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
         casting = true;
+        castExitBackArmedUntil = 0L;
+        exitCastPrepared = false;
         remoteTileOkHeld = false;
         vdThirdPartyForeground = false;
         remoteOwner = OWNER_NONE;
@@ -917,6 +961,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
+        castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
         vdThirdPartyForeground = false;
         setRemoteOwner(OWNER_NONE, "stop casting");
@@ -1075,7 +1120,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onDisconnect() {
-            stopCasting("已断开扩展投送");
+            // 触摸或遥控 OK 点击“断开”都只打开二次确认，默认继续投屏；不能直接退出。
+            openCastExitConfirm("disconnect button");
+        }
+
+        @Override
+        public void onCastExitConfirmed() {
+            MainActivity.this.onCastExitConfirmed();
+        }
+
+        @Override
+        public void onCastExitCanceled() {
+            MainActivity.this.onCastExitCanceled();
         }
     };
 

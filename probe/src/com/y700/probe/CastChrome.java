@@ -33,6 +33,8 @@ public class CastChrome extends View {
         void onRotateUi();
         void onSleepNow();
         void onDisconnect();
+        void onCastExitConfirmed();
+        void onCastExitCanceled();
     }
 
     static final float DW = 1600f, DH = 1002f, DECK_TOP = 900f;
@@ -63,6 +65,16 @@ public class CastChrome extends View {
     boolean remoteFocusVisible = false;
     int remoteFocus = 3; // 默认锚点：应用
     boolean remoteOkHeld = false;
+    // 退出投屏二次确认（宿主模态框）：默认焦点在安全的“继续投屏”。
+    static final int EXIT_CANCEL = 0, EXIT_CONFIRM = 1;
+    static final String[] CONFIRM_NAMES = {"continue_casting", "exit_casting"};
+    boolean exitConfirmVisible = false;
+    int exitConfirmFocus = EXIT_CANCEL;
+    boolean exitConfirmOkHeld = false;
+    int exitConfirmTouchDown = -1;
+    int exitConfirmReturnFocus = 3; // 取消后回到打开确认前的底栏按钮（触摸断开=disconnect）
+    final RectF rExitCancel = new RectF(506, 548, 786, 606);
+    final RectF rExitConfirm = new RectF(814, 548, 1094, 606);
 
     final RectF rDeck = new RectF(0, DECK_TOP, DW, DH);
     final RectF rDisc = new RectF();
@@ -159,7 +171,134 @@ public class CastChrome extends View {
         canvas.translate(offX, offY);
         canvas.scale(s, s);
         drawDeck(canvas);
+        if (exitConfirmVisible) drawExitConfirm(canvas);
         canvas.restore();
+    }
+
+    private void drawExitConfirm(Canvas c) {
+        c.drawRect(0, 0, DW, DH, U.fill(0xC8080D0B));
+        U.card(c, 460, 335, 680, 310, 24, 0xFF172620, 0xFF101B17);
+        U.rr(c, 460, 335, 680, 310, 24, U.stroke(0x667A6260, 1.5f));
+        TextPaint title = U.text(25f, TEXT, U.BOLD);
+        title.setTextAlign(Paint.Align.CENTER);
+        c.drawText("退出扩展投送？", 800, 398, title);
+        c.drawLine(506, 424, 1094, 424, U.stroke(0x22343F38, 1f));
+        TextPaint b1 = U.text(18f, 0xFFD6E4DD, U.MED);
+        b1.setTextAlign(Paint.Align.CENTER);
+        c.drawText("将断开电视输出，并结束虚拟屏中所有已打开的应用。", 800, 466, b1);
+        TextPaint b2 = U.text(15f, MUTED, U.SANS);
+        b2.setTextAlign(Paint.Align.CENTER);
+        c.drawText("平板主屏上的其他应用不受影响。", 800, 497, b2);
+        boolean exit = exitConfirmFocus == EXIT_CONFIRM;
+        U.rr(c, rExitCancel.left, rExitCancel.top, rExitCancel.width(), rExitCancel.height(), 15,
+                U.fill(exit ? 0xFF172822 : 0xFF204438));
+        U.rr(c, rExitCancel.left, rExitCancel.top, rExitCancel.width(), rExitCancel.height(), 15,
+                U.stroke(exit ? 0xFF38594D : 0xFF66C7A4, exit ? 1.2f : 1.8f));
+        U.rr(c, rExitConfirm.left, rExitConfirm.top, rExitConfirm.width(), rExitConfirm.height(), 15,
+                U.fill(exit ? 0xFF5A2826 : 0xFF3D2221));
+        U.rr(c, rExitConfirm.left, rExitConfirm.top, rExitConfirm.width(), rExitConfirm.height(), 15,
+                U.stroke(exit ? 0xFFFF8B86 : 0xFF9A504D, exit ? 2f : 1.2f));
+        TextPaint cancelT = U.text(18f, exit ? 0xFF8FA69A : 0xFFEAF2EE, U.BOLD);
+        cancelT.setTextAlign(Paint.Align.CENTER);
+        c.drawText("继续投屏", rExitCancel.centerX(), rExitCancel.centerY() + 6, cancelT);
+        TextPaint exitT = U.text(18f, exit ? 0xFFFFF3F1 : 0xFFD4B3B0, U.BOLD);
+        exitT.setTextAlign(Paint.Align.CENTER);
+        c.drawText("退出投屏", rExitConfirm.centerX(), rExitConfirm.centerY() + 6, exitT);
+        RectF r = exit ? rExitConfirm : rExitCancel;
+        float e = exitConfirmOkHeld ? 3f : 5f;
+        int accent = exit ? 0xFFFF7A76 : JADE;
+        Paint glow = U.stroke((exitConfirmOkHeld ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), exitConfirmOkHeld ? 10f : 8f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 15 + e, glow);
+        if (exitConfirmOkHeld) U.rr(c, r.left, r.top, r.width(), r.height(), 15, U.fill(0x40FFFFFF));
+        Paint ring = U.stroke(exitConfirmOkHeld ? 0xFFFFFFFF : 0xFFEAFFF6, exitConfirmOkHeld ? 3.5f : 3f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 15 + e, ring);
+    }
+
+    public boolean isExitConfirmVisible() {
+        return exitConfirmVisible;
+    }
+
+    public boolean isExitConfirmFocusedExit() {
+        return exitConfirmFocus == EXIT_CONFIRM;
+    }
+
+    public void openExitConfirm() {
+        exitConfirmVisible = true;
+        exitConfirmFocus = EXIT_CANCEL;
+        exitConfirmOkHeld = false;
+        exitConfirmTouchDown = -1;
+        exitConfirmReturnFocus = remoteFocus;
+        remoteFocusVisible = false;
+        remoteOkHeld = false;
+        invalidate();
+        Log.i(RTAG, "cast exit confirm OPEN default=continue previous_focus=" + REMOTE_NAMES[orderPos(exitConfirmReturnFocus)]);
+    }
+
+    void closeExitConfirm() {
+        exitConfirmVisible = false;
+        exitConfirmOkHeld = false;
+        exitConfirmTouchDown = -1;
+        invalidate();
+    }
+
+    void activateExitConfirm(int choice) {
+        activateExitConfirm(choice, exitConfirmTouchDown >= 0);
+    }
+
+    void activateExitConfirm(int choice, boolean byTouch) {
+        boolean exit = choice == EXIT_CONFIRM;
+        closeExitConfirm();
+        if (!exit) {
+            // 取消后恢复打开确认前的底栏焦点；遥控取消恢复白环，手指取消保持普通触摸模式（无环）。
+            remoteFocus = exitConfirmReturnFocus;
+            remoteFocusVisible = !byTouch;
+            remoteOkHeld = false;
+            invalidate();
+        }
+        Log.i(RTAG, exit ? "cast exit confirm YES" : "cast exit confirm CANCEL" + (byTouch ? " by touch" : " by remote"));
+        if (listener != null) {
+            if (exit) listener.onCastExitConfirmed();
+            else listener.onCastExitCanceled();
+        }
+    }
+
+    /** 退出投屏确认框为全屏宿主模态：所有遥控导航键都被它消费，只有选中“退出投屏”并确认才回调退出。 */
+    boolean handleExitConfirmKey(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+        if (ok) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && !exitConfirmOkHeld) {
+                    exitConfirmOkHeld = true;
+                    invalidate();
+                    Log.i(RTAG, "cast exit confirm OK down focus=" + CONFIRM_NAMES[exitConfirmFocus]);
+                }
+            } else if (action == KeyEvent.ACTION_UP && exitConfirmOkHeld) {
+                exitConfirmOkHeld = false;
+                int choice = exitConfirmFocus;
+                invalidate();
+                activateExitConfirm(choice);
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) activateExitConfirm(EXIT_CANCEL);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (action == KeyEvent.ACTION_DOWN && !exitConfirmOkHeld) {
+                int next = code == KeyEvent.KEYCODE_DPAD_RIGHT ? EXIT_CONFIRM : EXIT_CANCEL;
+                if (next != exitConfirmFocus) {
+                    exitConfirmFocus = next;
+                    invalidate();
+                    Log.i(RTAG, "cast exit confirm focus=" + CONFIRM_NAMES[next]);
+                }
+            }
+        }
+        return true;
     }
 
     void drawDeck(Canvas c) {
@@ -289,6 +428,7 @@ public class CastChrome extends View {
         remoteFocusVisible = false;
         remoteOkHeld = false;
         if (rectOfHandler(h) != null) remoteFocus = h;
+        Log.i(RTAG, "finger down handler=" + h + " synced remoteFocus=" + REMOTE_NAMES[orderPos(remoteFocus)]);
         invalidate();
     }
 
@@ -497,6 +637,24 @@ public class CastChrome extends View {
         layout();
         float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
         int act = ev.getActionMasked();
+        if (exitConfirmVisible) {
+            // 模态确认框消费全部触摸，点框外不穿透到底栏或预览。
+            if (act == MotionEvent.ACTION_DOWN) {
+                if (rExitCancel.contains(x, y)) exitConfirmTouchDown = EXIT_CANCEL;
+                else if (rExitConfirm.contains(x, y)) exitConfirmTouchDown = EXIT_CONFIRM;
+                else exitConfirmTouchDown = -1;
+                return true;
+            }
+            if (act == MotionEvent.ACTION_UP) {
+                int hit = rExitCancel.contains(x, y) ? EXIT_CANCEL : (rExitConfirm.contains(x, y) ? EXIT_CONFIRM : -1);
+                int down = exitConfirmTouchDown;
+                exitConfirmTouchDown = -1;
+                if (hit >= 0 && hit == down) activateExitConfirm(hit, true);
+                return true;
+            }
+            if (act == MotionEvent.ACTION_CANCEL) { exitConfirmTouchDown = -1; return true; }
+            return true;
+        }
         if (act == MotionEvent.ACTION_DOWN) {
             downChrome = inChrome(x, y);
             if (!downChrome) {
