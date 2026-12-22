@@ -489,7 +489,7 @@ public class AppPanel extends View {
     void drawLibrary(Canvas c) {
         c.drawText("应用库", 296, 66, fp(35, 0xFFF4F8F5, U.BOLD));
         if (remoteVisible && remoteZone == REMOTE_ZONE_SIDEBAR) {
-            c.drawText("遥控：↑↓ 选择左侧栏目 · OK 进入右侧应用 · Back 回到桌面", 296, 99, fp(14.5f, COL_JADE_SOFT, U.MED));
+            c.drawText("遥控：↑↓ 切换栏目 · OK 选定并停留 · → 进入右侧应用 · Back 回桌面", 296, 99, fp(14.5f, COL_JADE_SOFT, U.MED));
         } else if (remoteVisible && loaded) {
             AppItem ra = remoteFocusedDataItem();
             if (ra != null) {
@@ -506,10 +506,15 @@ public class AppPanel extends View {
         U.rr(c, 296, 122, 1264, 68, 20, U.fill(0x1A4ADEA8));
         U.rr(c, 296, 122, 1264, 68, 20, U.stroke(0x304ADEA8, 1));
         U.iconPin(c, 321, 156, 18, COL_JADE_SOFT);
-        c.drawText("已固定到首页", 338, 161, fp(14, COL_JADE_SOFT, U.MED));
+        TextPaint titlePin = fp(14, COL_JADE_SOFT, U.MED);
         TextPaint np = fp(12, 0xFF8FAEA1, U.SANS);
-        c.drawText(pinnedKeys.size() + " / 12", 338 + fp(14, COL_JADE_SOFT, U.MED).measureText("已固定到首页") + 8, 160, np);
-        float sx = 480;
+        String pinnedTitle = "已固定到首页";
+        String pinnedCount = pinnedKeys.size() + " / 12";
+        float countX = 338 + titlePin.measureText(pinnedTitle) + 9f;
+        // 图标起始位置动态排在计数文字之后，留出固定间距，避免“12 / 12”被第一枚已固定应用图标压住。
+        float sx = countX + np.measureText(pinnedCount) + 26f;
+        c.drawText(pinnedTitle, 338, 161, titlePin);
+        c.drawText(pinnedCount, countX, 160, np);
         for (DeskPins.Item pi : DeskPins.list(getContext())) {
             if (sx > 1180) break;
             String lbl = pi.label == null ? pi.pkg : pi.label;
@@ -1006,12 +1011,33 @@ public class AppPanel extends View {
         }
     }
 
+    /** 左栏 OK：只选定当前栏目并更新右侧内容，焦点仍停留在左侧当前栏目，不自动跳进右侧。 */
     void remoteActivateSidebar() {
         int cat = remoteSidebar;
         String first = firstKeyInCategory(cat);
         if (first == null) {
             showSnack("该栏目暂无应用", "", null, false);
-            Log.i("Y700Panel", "remote sidebar empty cat=" + cat);
+            Log.i("Y700Panel", "remote sidebar OK empty cat=" + cat + " stay=sidebar");
+            return;
+        }
+        category = cat;
+        scrollLib = 0f;
+        remoteAppKey = first;
+        remoteZone = REMOTE_ZONE_SIDEBAR;
+        remoteVisible = true;
+        invalidate();
+        AppItem a = remoteFocusedDataItem();
+        Log.i("Y700Panel", "remote sidebar OK select cat=" + (cat < 0 ? "全部" : CAT_NAMES[cat])
+                + " stay=sidebar rightFirst=" + (a == null ? "?" : a.label));
+    }
+
+    /** 左栏 →：确认进入右侧应用选择，焦点落到当前栏目第一张 App。 */
+    void remoteEnterSidebarApps() {
+        int cat = remoteSidebar;
+        String first = firstKeyInCategory(cat);
+        if (first == null) {
+            showSnack("该栏目暂无应用", "", null, false);
+            Log.i("Y700Panel", "remote sidebar RIGHT empty cat=" + cat + " stay=sidebar");
             return;
         }
         category = cat;
@@ -1021,7 +1047,7 @@ public class AppPanel extends View {
         remoteVisible = true;
         invalidate();
         AppItem a = remoteFocusedDataItem();
-        Log.i("Y700Panel", "remote sidebar enter cat=" + (cat < 0 ? "全部" : CAT_NAMES[cat])
+        Log.i("Y700Panel", "remote sidebar RIGHT enter cat=" + (cat < 0 ? "全部" : CAT_NAMES[cat])
                 + " -> first app=" + (a == null ? "?" : a.label));
     }
 
@@ -1099,7 +1125,7 @@ public class AppPanel extends View {
                 else {
                     if (dir == HomeView.DIR_UP) remoteMoveSidebar(-1);
                     else if (dir == HomeView.DIR_DOWN) remoteMoveSidebar(1);
-                    else if (dir == HomeView.DIR_RIGHT) remoteActivateSidebar();
+                    else if (dir == HomeView.DIR_RIGHT) remoteEnterSidebarApps();
                 }
             }
             return true;
@@ -1282,7 +1308,8 @@ public class AppPanel extends View {
             if (tab == 1) { tab = 0; h.removeCallbacks(taskPoll); }
             category = idx < 0 ? -1 : idx;
             scrollLib = 0;
-            remoteZone = REMOTE_ZONE_APP;
+            // 触屏点栏目也只选中栏目并停留：下一次遥控先显示左栏焦点，按 → 才进入右侧 App。
+            remoteZone = REMOTE_ZONE_SIDEBAR;
             remoteSidebar = category;
             remoteAppKey = firstKeyInCategory(category);
             remoteVisible = false;
