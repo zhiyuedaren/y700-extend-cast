@@ -182,6 +182,17 @@ public class AppPanel extends View {
 
     public void setListener(Listener l) { listener = l; }
 
+    /** 电视端只读镜像：与 CastChrome 同一机制，宿主面板每次重绘同步通知电视覆盖层。 */
+    Runnable tvInvalidator;
+
+    public void setTvInvalidator(Runnable r) { tvInvalidator = r; }
+
+    @Override public void invalidate() {
+        super.invalidate();
+        Runnable r = tvInvalidator;
+        if (r != null) r.run();
+    }
+
     public void prepare() {
         loadAppsAsync();
         requestTasks();
@@ -415,15 +426,36 @@ public class AppPanel extends View {
 
     @Override protected void onSizeChanged(int w, int hh, int oldw, int oldh) { super.onSizeChanged(w, hh, oldw, oldh); fit(); }
 
-    @Override protected void onDraw(Canvas c) {
-        fit();
-        c.save(); c.translate(offX, offY); c.scale(s, s);
+    /** 纯绘制：所有坐标均为1600×1002设计坐标，调用前画布已变换；宿主与电视只读镜像共用同一份状态。 */
+    void drawScene(Canvas c) {
         drawBackground(c);
         drawSidebar(c);
         if (tab == 0) drawLibrary(c); else drawTasks(c);
         if (dialogType == 0) drawSnack(c); else drawDialog(c);
         if (remoteVisible && dialogType == 0 && !actionCardOpen) drawRemoteFocus(c);
         if (actionCardOpen && tab == 0) drawActionCard(c);
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        fit();
+        c.save(); c.translate(offX, offY); c.scale(s, s);
+        drawScene(c);
+        c.restore();
+    }
+
+    /**
+     * 电视端只读覆盖层：16:10设计画布等比适配到16:9电视（高度贴合、左右窄暗边），铺满整帧遮住底层App。
+     * 不改动宿主View的s/off/命中坐标，不处理触摸，只读同一实例的tab/滚动/遥控焦点/弹窗/实时任务列表。
+     */
+    public void drawTvOverlay(Canvas c, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        float ts = Math.min(w / (float) W, h / (float) H);
+        float ox = (w - W * ts) / 2f, oy = (h - H * ts) / 2f;
+        c.save();
+        c.drawColor(COL_BG2);
+        c.translate(ox, oy);
+        c.scale(ts, ts);
+        drawScene(c);
         c.restore();
     }
 

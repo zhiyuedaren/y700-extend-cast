@@ -502,6 +502,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         panel = new AppPanel(this);
         panel.setListener(panelListener);
+        panel.setTvInvalidator(() -> {
+            TvPresentation p = tvPres;
+            if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
+        });
         panel.setVisibility(View.GONE);
         castRoot.addView(panel, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -688,18 +692,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     // ---------------- 电视端宿主 UI 镜像：纯桌面才显示悬浮 Dock ----------------
-    /** 0=不画；1=纯桌面常显只读Dock；2=退出确认模态（任何路由都需可见）。 */
+    /** 0=不画；1=纯桌面常显只读Dock；2=退出确认模态；3=应用抽屉/运行中任务栏只读镜像。 */
     int computeTvOverlayMode() {
         if (!casting || chrome == null || softScreenOff) return 0;
         if (chrome.isExitConfirmVisible()) return 2;
+        if (panel != null && panel.getVisibility() == View.VISIBLE) return 3;
         if (vdThirdPartyForeground) return 0;
-        if (panel != null && panel.getVisibility() == View.VISIBLE) return 0;
         if (remoteOwner == OWNER_TILE || remoteOwner == OWNER_CHROME) return 1;
         return 0;
     }
 
     static String tvOverlayModeName(int m) {
-        return m == 1 ? "dock_desktop" : (m == 2 ? "exit_confirm" : "hidden");
+        return m == 3 ? "app_panel" : (m == 1 ? "dock_desktop" : (m == 2 ? "exit_confirm" : "hidden"));
     }
 
     void syncTvOverlay(boolean force) {
@@ -2168,7 +2172,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 chrome.drawTvExitConfirm(canvas, w, h);
                 return;
             }
-            if (computeTvOverlayMode() != 1) return;
+            int mode = computeTvOverlayMode();
+            if (mode == 3 && panel != null) {
+                // 抽屉/任务栏最高优先：无论底层是纯桌面还是App前台，都在电视全屏显示同一份面板。
+                panel.drawTvOverlay(canvas, w, h);
+                return;
+            }
+            if (mode != 1) return;
             chrome.drawTvDock(canvas, w, h);
         }
     }
