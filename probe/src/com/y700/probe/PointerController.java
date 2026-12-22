@@ -109,7 +109,7 @@ final class PointerController {
         pointerShown = false; lastPointerActivity = 0L; pointerHiddenAt = 0L;
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "POINTER ON app=" + label + " screen=" + W + "x" + H + " start=" + x + "," + y + " step=" + step);
-        host.toast("指针模式：方向键移动 · OK点击 · 长按OK拖动");
+        host.pointerHint("指针模式：方向键移动 · OK点击");
         pointerActivity("activate");
         // App 启动动画期间焦点未稳，稍后补发 hover；这些补发不延长5秒空闲计时。
         h.postDelayed(() -> { if (active && !suspended) sendHover("activate"); }, 450);
@@ -315,7 +315,7 @@ final class PointerController {
         dragDownTime = SystemClock.uptimeMillis();
         sendTouch(android.view.MotionEvent.ACTION_DOWN, dragDownTime, dragDownTime);
         Log.i(TAG, "POINTER DRAG START at " + Math.round(x) + "," + Math.round(y) + " (long OK)");
-        host.toast("拖动中：方向键滑动 · 再按OK放下");
+        host.pointerHint("拖动中：方向键滑动 · OK放下");
     }
 
     void endDrag(String why) {
@@ -324,7 +324,7 @@ final class PointerController {
         sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
         dragging = false;
         Log.i(TAG, "POINTER DRAG END at " + Math.round(x) + "," + Math.round(y) + " reason=" + why);
-        host.toast("已放下");
+        host.pointerHint("已放下");
     }
 
     void click() {
@@ -346,7 +346,7 @@ final class PointerController {
         pointerActivity("enter_scroll");
         if (host.mirror != null) host.mirror.setPointerStyle(1);
         Log.i(TAG, "SCROLL MODE ON source=" + source + " at=" + Math.round(x) + "," + Math.round(y));
-        host.toast("滚动模式：按住四向键平滑滚动 · 返回/语音键退出");
+        host.pointerHint("滚动模式：方向键滚动 · 返回/语音退出");
     }
 
     void exitScrollMode(String source) {
@@ -356,7 +356,7 @@ final class PointerController {
         pointerActivity("exit_scroll");
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "SCROLL MODE OFF source=" + source);
-        host.toast("已退出滚动模式");
+        host.pointerHint("已退出滚动模式");
     }
 
     void toggleScrollMode(String source) {

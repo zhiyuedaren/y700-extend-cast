@@ -11,6 +11,8 @@ import android.content.res.Configuration;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -34,6 +36,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
@@ -65,6 +68,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     Handler h = new Handler(Looper.getMainLooper());
     PointerController pointer;
+    // 指针模式专用轻量提示：不进入系统Toast队列，快速操作时只覆盖同一个浮层并重排短计时。
+    static final long POINTER_HINT_VISIBLE_MS = 850L;
+    static final long POINTER_HINT_FADE_IN_MS = 70L;
+    static final long POINTER_HINT_FADE_OUT_MS = 130L;
+    TextView pointerHintView;
+    int pointerHintSeq = 0;
     DisplayManager dm;
     SharedPreferences prefs;
 
@@ -306,6 +315,33 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         root.addView(blackoutView, new FrameLayout.LayoutParams(-1, -1));
 
         setContentView(root);
+        try {
+            float d = getResources().getDisplayMetrics().density;
+            pointerHintView = new TextView(this);
+            pointerHintView.setTextColor(0xFFF2FFF8);
+            pointerHintView.setTextSize(16f);
+            pointerHintView.setTypeface(Typeface.DEFAULT_BOLD);
+            pointerHintView.setGravity(Gravity.CENTER);
+            pointerHintView.setPadding(Math.round(22f * d), Math.round(10f * d), Math.round(22f * d), Math.round(10f * d));
+            pointerHintView.setSingleLine(true);
+            pointerHintView.setElevation(10f * d);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xF2121F1A);
+            bg.setCornerRadius(24f * d);
+            bg.setStroke(Math.max(1, Math.round(d)), 0x994ADEA8);
+            pointerHintView.setBackground(bg);
+            pointerHintView.setClickable(false);
+            pointerHintView.setFocusable(false);
+            pointerHintView.setVisibility(View.GONE);
+            pointerHintView.setAlpha(0f);
+            FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            plp.bottomMargin = Math.round(112f * d);
+            root.addView(pointerHintView, plp);
+        } catch (Throwable t) {
+            pointerHintView = null;
+            log("pointerHintView init fail " + t);
+        }
         applyKeepScreenOn();
         hideSystemBars();
 
@@ -1931,6 +1967,45 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         casting = false;
         if (current == this) current = null;
         super.onDestroy();
+    }
+
+    final Runnable pointerHintHide = new Runnable() {
+        @Override public void run() {
+            final int seq = ++pointerHintSeq;
+            if (pointerHintView == null) return;
+            Log.i("Y700Hint", "pointer hint fade seq=" + seq + " visible_ms=" + POINTER_HINT_VISIBLE_MS);
+            pointerHintView.animate().cancel();
+            pointerHintView.animate().alpha(0f).setDuration(POINTER_HINT_FADE_OUT_MS).withEndAction(new Runnable() {
+                @Override public void run() {
+                    if (seq == pointerHintSeq && pointerHintView != null) {
+                        pointerHintView.setVisibility(View.GONE);
+                        Log.i("Y700Hint", "pointer hint hidden seq=" + seq + " total_ms=" + (POINTER_HINT_VISIBLE_MS + POINTER_HINT_FADE_IN_MS + POINTER_HINT_FADE_OUT_MS));
+                    }
+                }
+            }).start();
+        }
+    };
+
+    /** 指针模式短提示：约0.85秒开始淡出，总寿命约1.05秒；新提示直接覆盖同一浮层，不排队。 */
+    void pointerHint(String s) {
+        if (pointerHintView == null) {
+            toast(s);
+            return;
+        }
+        int seq = ++pointerHintSeq;
+        boolean wasVisible = pointerHintView.getVisibility() == View.VISIBLE;
+        h.removeCallbacks(pointerHintHide);
+        pointerHintView.animate().cancel();
+        pointerHintView.setText(s);
+        if (!wasVisible) {
+            pointerHintView.setVisibility(View.VISIBLE);
+            pointerHintView.setAlpha(0f);
+            pointerHintView.animate().alpha(1f).setDuration(POINTER_HINT_FADE_IN_MS).start();
+        } else {
+            pointerHintView.setAlpha(1f);
+        }
+        h.postDelayed(pointerHintHide, POINTER_HINT_VISIBLE_MS);
+        Log.i("Y700Hint", "pointer hint show seq=" + seq + " replaced=" + wasVisible + " visible_ms=" + POINTER_HINT_VISIBLE_MS + " text=" + s);
     }
 
     void toast(String s) {
