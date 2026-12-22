@@ -238,6 +238,95 @@ public class Injector {
         }
     }
 
+    // 小米蓝牙遥控器房子键实测在 Android 层映射为 KEYCODE_MOVE_HOME(122)，而第三方 App 前台时按键只送焦点 App，宿主收不到。
+    // root 守护旁路只读 /dev/input 原始事件（不 grab、不拦截正常分发），识别遥控器 KEY_HOME(102)/KEY_HOMEPAGE(172) 后广播给 App。
+    static final java.util.concurrent.ConcurrentHashMap<String, Boolean> remoteHomeNodes = new java.util.concurrent.ConcurrentHashMap<>();
+    static volatile long lastRemoteHomeRawUptime = 0L;
+
+    static String readInputNodeName(File node) {
+        try (FileInputStream in = new FileInputStream("/sys/class/input/" + node.getName() + "/device/name")) {
+            byte[] b = new byte[256];
+            int n = in.read(b);
+            return n <= 0 ? "" : new String(b, 0, n, "UTF-8").trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    static void monitorRemoteHomeNode(final File node, final String label) {
+        final String path = node.getAbsolutePath();
+        final byte[] b = new byte[24];
+        try (FileInputStream in = new FileInputStream(node)) {
+            while (true) {
+                int off = 0;
+                while (off < 24) {
+                    int n = in.read(b, off, 24 - off);
+                    if (n < 0) throw new java.io.IOException("eof");
+                    off += n;
+                }
+                // struct input_event (64-bit): timeval 16 bytes + type u16 + code u16 + value s32, little-endian.
+                int type = (b[16] & 0xFF) | ((b[17] & 0xFF) << 8);
+                int code = (b[18] & 0xFF) | ((b[19] & 0xFF) << 8);
+                int value = (b[20] & 0xFF) | ((b[21] & 0xFF) << 8) | ((b[22] & 0xFF) << 16) | (b[23] << 24);
+                if (type == 1 && value == 1 && (code == 102 || code == 172)) {
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastRemoteHomeRawUptime < 250L) continue;
+                    lastRemoteHomeRawUptime = now;
+                    log("remote HID house raw code=" + code + " node=" + path + " name=" + label + " -> broadcast REMOTE_HOME");
+                    try {
+                        android.content.Intent it = new android.content.Intent("com.y700.probe.REMOTE_HOME").setPackage("com.y700.probe");
+                        it.addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+                        ctx().sendBroadcast(it);
+                    } catch (Throwable t) {
+                        log("remote HID broadcast err " + t);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("remote HID monitor exit " + path + " " + t);
+        } finally {
+            remoteHomeNodes.remove(path);
+        }
+    }
+
+    static void startRemoteHomeMonitor() {
+        Thread scan = new Thread(new Runnable() {
+            @Override public void run() {
+                log("remote HID home monitor scanning");
+                while (true) {
+                    try {
+                        File[] fs = new File("/dev/input").listFiles();
+                        if (fs != null) for (File f : fs) {
+                            final String eventName = f.getName();
+                            if (!eventName.startsWith("event")) continue;
+                            final String name = readInputNodeName(f);
+                            String low = name.toLowerCase(Locale.ROOT);
+                            if (!(name.contains("遥控") || low.contains("remote"))) continue;
+                            final String path = f.getAbsolutePath();
+                            if (remoteHomeNodes.putIfAbsent(path, Boolean.TRUE) != null) continue;
+                            log("remote HID home monitor attach " + path + " name=" + name);
+                            final File node = f;
+                            Thread r = new Thread(new Runnable() {
+                                @Override public void run() { monitorRemoteHomeNode(node, name); }
+                            }, "remoteHome-" + eventName);
+                            r.setDaemon(true);
+                            r.start();
+                        }
+                    } catch (Throwable t) {
+                        log("remote HID scan err " + t);
+                    }
+                    try {
+                        Thread.sleep(2500);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "remoteHomeScan");
+        scan.setDaemon(true);
+        scan.start();
+    }
+
     public static void main(String[] args) throws Exception {
         String fifoPath = args.length > 0 ? args[0] : DEFAULT_FIFO;
         try {
@@ -258,6 +347,7 @@ public class Injector {
         svcRegister();
         File f = new File(fifoPath);
         startPerf(f.getParentFile());
+        startRemoteHomeMonitor();
         while (true) {
             if (!f.exists()) {
                 Thread.sleep(500);

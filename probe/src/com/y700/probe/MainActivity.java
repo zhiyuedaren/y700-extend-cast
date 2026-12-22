@@ -105,6 +105,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     boolean tpMoved = false, tpMulti = false;
     long tpDownTime = 0, tpLastMouse = 0, tpLastScroll = 0;
 
+    long lastHomeExecUptime = 0L;
+    // root 守护从蓝牙遥控器 /dev/input 原始事件识别房子键后广播；覆盖第三方 App 直接持有焦点、宿主收不到按键的状态。
+    final BroadcastReceiver remoteHomeReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || !"com.y700.probe.REMOTE_HOME".equals(intent.getAction())) return;
+            Log.i("Y700Nav", "raw remote HID house key broadcast while casting=" + casting);
+            if (!casting) return;
+            performHomeKey("remote HID house key");
+        }
+    };
+
     final BroadcastReceiver screenOffReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -284,6 +295,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         } catch (Throwable t) {
             log("dbg receiver fail " + t);
         }
+        try {
+            IntentFilter hf = new IntentFilter("com.y700.probe.REMOTE_HOME");
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteHomeReceiver, hf, Context.RECEIVER_EXPORTED);
+            else registerReceiver(remoteHomeReceiver, hf);
+        } catch (Throwable t) {
+            log("remote home receiver fail " + t);
+        }
         Bridge.connect(getApplicationContext());
         refreshHome();
         log("MainActivity created");
@@ -414,7 +432,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     /** 房子键单按：第二屏全局最高优先级，按下沿触发一次，长按重复/抬手只消费不重复回主页。 */
     boolean handleHomeKey(KeyEvent ev) {
-        if (ev.getKeyCode() != KeyEvent.KEYCODE_HOME) return false;
+        int kc = ev.getKeyCode();
+        // 实测小米蓝牙遥控器房子键经 Generic.kl 映射为 KEYCODE_MOVE_HOME(122, scanCode=102)，不是 KEYCODE_HOME(3)。
+        if (kc != KeyEvent.KEYCODE_HOME && kc != KeyEvent.KEYCODE_MOVE_HOME) return false;
         int action = ev.getAction();
         if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
             Log.i("Y700Nav", "HOME key click -> home mode owner=" + OWNER_NAMES[remoteOwner]
@@ -428,6 +448,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     /** 与底栏主页按钮同一条回收路径：关闭抽屉/任务栏/确认模态，退整理与遥控态，必要时经VD把桌面带回前台。 */
     void performHomeKey(String source) {
         if (!casting) return;
+        long nowHome = SystemClock.uptimeMillis();
+        if (nowHome - lastHomeExecUptime < 350L) {
+            Log.i("Y700Nav", "home mode duplicate within 350ms ignored source=" + source);
+            return;
+        }
+        lastHomeExecUptime = nowHome;
         boolean fromApp = vdThirdPartyForeground || remoteOwner == OWNER_APP;
         if (softScreenOff) wakeFromSoftScreenOff();
         if (chrome.isExitConfirmVisible()) chrome.closeExitConfirm();
@@ -1788,6 +1814,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         try {
             unregisterReceiver(dbgReceiver);
+        } catch (Throwable ignored) {
+        }
+        try {
+            unregisterReceiver(remoteHomeReceiver);
         } catch (Throwable ignored) {
         }
         h.removeCallbacks(dbgBeat);
