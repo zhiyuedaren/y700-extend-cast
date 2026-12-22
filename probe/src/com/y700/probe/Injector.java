@@ -146,6 +146,7 @@ public class Injector {
     static volatile boolean hangupArmed = false;  // 厂商短按电源策略 108 已接管
     static volatile boolean hangupPanelOn = true; // 面板状态镜像（true=亮）
     static volatile boolean hangupActive = false; // 挂机中（面板熄灭）
+    static volatile boolean hangupRelighting = false; // 正在用真实睡眠→唤醒兜底点亮内屏
     static volatile long lastPowerRawUptime = 0L;
     static Object huWmProxy;
     static Method huWmEnable;
@@ -170,18 +171,20 @@ public class Injector {
     }
 
     /**
-     * 厂商入口（一次 binder 调用同时管策略与面板方向，实测）：
+     * 厂商入口（一次 binder 调用同时管策略与面板方向）：
      * enable=true 接管短按电源策略 108（面板切换而非睡眠）；
-     * screenBeginningOff=true 灭内屏 / false 点亮内屏；
-     * enable=false 还原策略，且面板灭时 disarm 框架会自动点亮。
+     * screenBeginningOff=true 灭内屏 / false 调 setPowerNormalAndLight（插 HDMI 灭屏后实测无法复亮，需睡眠→唤醒兜底）；
+     * enable=false 在当前行为==108 时还原原策略（行为已被系统还原时会直接返回）。
      */
-    static void hangupWm(boolean enable, boolean screenBeginningOff) {
-        if (!hangupResolve()) { log("hangup wm skip: api unresolved"); return; }
+    static boolean hangupWm(boolean enable, boolean screenBeginningOff) {
+        if (!hangupResolve()) { log("hangup wm skip: api unresolved"); return false; }
         try {
             huWmEnable.invoke(huWmProxy, enable, screenBeginningOff);
             log("hangup wm enable=" + enable + " screenBeginningOff=" + screenBeginningOff + " called");
+            return true;
         } catch (Throwable t) {
             log("hangup wm err " + t);
+            return false;
         }
     }
 
@@ -197,13 +200,68 @@ public class Injector {
 
     static void hangupArm() {
         if (hangupArmed) return;
-        // (true,false)：仅接管短按电源策略=面板切换（实测不附带灭屏）
-        hangupWm(true, false);
-        hangupArmed = true;
+        hangupArmInternal("armed");
+    }
+
+    /** HDMI 重插/策略被系统还原时强制重新接管：厂商 (true,false) 会重设行为=108 并把内屏置亮。 */
+    static void hangupRearm() {
+        hangupArmInternal("re-armed");
+    }
+
+    static void hangupArmInternal(String why) {
+        // (true,false)：厂商入口显式点亮内屏并接管短按策略=108（框架电源键处理器短按=内部面板 toggle，不真实睡眠）。
+        boolean ok = hangupWm(true, false);
+        hangupArmed = ok;
         hangupPanelOn = true;
         hangupActive = false;
-        log("hangup armed: short power press = panel toggle (no sleep), ext=" + extDisplayConnected()
-                + " grabbed=" + remoteGrabWanted);
+        log("hangup " + why + ": short power press = panel toggle (no sleep), ok=" + ok
+                + " ext=" + extDisplayConnected() + " grabbed=" + remoteGrabWanted);
+    }
+
+    /**
+     * 点亮内屏兜底：实测插 HDMI 时厂商 setPowerNormalAndLight/disable 都不能把已灭内屏重新点亮，
+     * 只有框架真实睡眠→唤醒会让 SDM 把内屏恢复 mode=2。流程：等本次用户按键的 108 处理结束 →
+     * 还原正常策略 → 注入一次电源键进入真实睡眠 → 再注入一次唤醒 → 仍在投送则重新 arm 108。
+     * 电视会在唤醒阶段短暂随显示组熄灭后自动恢复；只用于「从挂机灭屏恢复点亮」。
+     */
+    static void hangupRelightByPowerCycle(String src, boolean rearm) {
+        hangupRelighting = true;
+        try {
+            log("hangup relight via sleep/wake cycle src=" + src + " rearm=" + rearm);
+            try { Thread.sleep(450); } catch (InterruptedException ignored) { }
+            hangupWm(false, false); // 还原正常电源键语义；此时用户按键的 108 分支已处理完
+            try { Thread.sleep(150); } catch (InterruptedException ignored) { }
+            shOut("/system/bin/input keyevent 26"); // Awake + 正常策略：真实睡眠（整组，含电视）
+            try { Thread.sleep(900); } catch (InterruptedException ignored) { }
+            shOut("/system/bin/input keyevent 26"); // 唤醒电源键：SDM 内屏 mode=2
+            try { Thread.sleep(1300); } catch (InterruptedException ignored) { }
+            if (rearm && hangupArmed && displayId > 0) {
+                hangupRearm(); // 重新接管 108 并把内屏置亮
+            }
+            log("hangup relight cycle done src=" + src + " armed=" + hangupArmed + " panelOn=" + hangupPanelOn);
+        } catch (Throwable t) {
+            log("hangup relight cycle err " + t);
+        } finally {
+            hangupRelighting = false;
+        }
+    }
+
+    /** 读取系统当前真实的短按电源行为，确认是否仍为厂商 108（dumpsys 显示枚举名=策略已被还原）。 */
+    static boolean hangupPolicyIs108() {
+        Process pr = null;
+        try {
+            pr = new ProcessBuilder("/system/bin/sh", "-c",
+                    "/system/bin/dumpsys window | /system/bin/grep -m1 mShortPressOnPowerBehavior").start();
+            BufferedReader br = new BufferedReader(new InputStreamReader(pr.getInputStream()));
+            String line = br.readLine();
+            pr.destroy();
+            if (line == null) return true; // 查询失败不误判，避免无谓重臂
+            return line.contains("=108");
+        } catch (Throwable t) {
+            return true;
+        } finally {
+            if (pr != null) try { pr.destroy(); } catch (Throwable ignored) { }
+        }
     }
 
     static void hangupDisarm() {
@@ -211,8 +269,20 @@ public class Injector {
         hangupHardReset();
     }
 
-    /** 无条件还原：策略还原（实测面板灭时 disarm 框架自动点亮）。守护启动/FIFO 关闭/彻底退出/看门狗时调用。 */
+    /**
+     * 无条件还原策略为正常并把内屏恢复为亮。
+     * 插 HDMI 时厂商 disable / setPowerNormalAndLight 都不能把已灭内屏重新点亮，因此若仍处于挂机灭屏
+     * 且外接屏在线，先用睡眠→唤醒兜底恢复内屏；随后 (true,false) 确保行为=108（disable 的恢复路径要求），
+     * 最后 (false,false) 还原正常电源策略。守护启动/FIFO 关闭/彻底退出/手动 disarm 都走这里。
+     */
     static void hangupHardReset() {
+        if (!hangupPanelOn && !hangupRelighting && extDisplayConnected()) {
+            log("hangup hard reset while hung off under HDMI: relight via sleep/wake cycle");
+            hangupRelightByPowerCycle("hard_reset", false);
+        }
+        if (!hangupPanelOn) {
+            hangupWm(true, false); // 恢复行为=108 并置 Normal；下一步 disable 才能通过 108 守卫恢复原策略
+        }
         hangupWm(false, false);
         hangupArmed = false;
         hangupPanelOn = true;
@@ -235,6 +305,7 @@ public class Injector {
      */
     static void onPowerRawPress(String src) {
         if (!hangupArmed) return; // 未 arm：电源键保持系统正常语义（睡眠），不干预
+        if (hangupRelighting) { log("hangup press ignored while relighting src=" + src); return; }
         long now = SystemClock.uptimeMillis();
         if (now - lastPowerRawUptime < 250L) return;
         lastPowerRawUptime = now;
@@ -242,17 +313,31 @@ public class Injector {
         hangupActive = !hangupPanelOn;
         boolean ext = extDisplayConnected();
         boolean fromTablet = !"remote".equals(src);
-        boolean vendorActs = fromTablet ? !ext : (!ext && !remoteGrabWanted);
-        if (HANGUP_DIRECT_ALWAYS) vendorActs = false;
-        if (vendorActs) {
-            log("hangup press src=" + src + " -> vendor 108 toggles panel "
-                    + (hangupPanelOn ? "ON" : "OFF") + " (mirror only)");
+        // 反编译厂商 PhoneWindowManager：短按电源行为=108 时，框架自己的 powerPress 负责切内部屏 OFF；
+        // 守护只在 pointer 独占抓取（框架收不到遥控电源键）时直调厂商 API 补偿灭屏。
+        boolean daemonActs = HANGUP_DIRECT_ALWAYS || (!fromTablet && remoteGrabWanted);
+        if (ext && hangupPanelOn) {
+            // 插 HDMI 时厂商 108 / setPowerNormalAndLight / 直调 SurfaceControl 都不能把已灭内屏重新点亮，
+            // 只有真实睡眠→唤醒可恢复内屏 mode=2；电视会在唤醒阶段短暂熄灭后自动恢复。
+            log("hangup press src=" + src + " ext=true grabbed=" + remoteGrabWanted
+                    + " -> internal panel ON requested: fallback sleep/wake relight");
+            hangupRelightByPowerCycle(src, true);
+        } else if (!daemonActs) {
+            log("hangup press src=" + src + " ext=" + ext + " grabbed=" + remoteGrabWanted
+                    + " -> framework 108 toggles internal panel " + (hangupPanelOn ? "ON" : "OFF") + " (mirror only)");
         } else {
-            hangupApplyDirect(hangupPanelOn);
+            boolean ok = hangupWm(true, !hangupPanelOn);
+            if (!ok) {
+                // 调用失败不翻转镜像，等待下一次按键重试，避免状态越走越偏。
+                hangupPanelOn = !hangupPanelOn;
+                hangupActive = !hangupPanelOn;
+                log("hangup press src=" + src + " -> wm direct FAILED, mirror restored");
+                return;
+            }
             log("hangup press src=" + src + " ext=" + ext + " grabbed=" + remoteGrabWanted
                     + " -> wm direct " + (hangupPanelOn ? "ON" : "OFF"));
         }
-        hangupBroadcastPanel(hangupPanelOn);
+        if (hangupArmed) hangupBroadcastPanel(hangupPanelOn);
     }
 
     /** 面板状态变化通知 App：灭屏时跳过预览提交（预览 SurfaceView 无人消费会阻塞 GL 线程连电视一起拖垮），电视输出不受影响。 */
@@ -260,6 +345,55 @@ public class Injector {
         android.content.Intent it = new android.content.Intent("com.y700.probe.HANGUP_PANEL");
         it.putExtra("on", on);
         broadcastRemote(it);
+    }
+
+    /**
+     * HDMI 拔插/策略守护：挂机灭屏中拔线时先把内屏点亮（必要时同样走睡眠→唤醒兜底）再硬还原策略，
+     * 避免拔线后还停留在挂机态导致平板黑屏/电源键语义错乱；插回且仍在投送则强制重新 arm。
+     * 另外持续校验 mShortPressOnPowerBehavior：ZUI 会在插 HDMI 等时机把它偷偷还原成正常睡眠，
+     * 发现后立即按当前镜像状态重新设回 108，防止下一次按键变成真实整组睡眠。
+     */
+    static void startHangupWatchdog() {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                boolean lastExt = extDisplayConnected();
+                while (true) {
+                    try {
+                        Thread.sleep(1000);
+                        if (hangupRelighting) continue;
+                        boolean nowExt = extDisplayConnected();
+                        if (nowExt != lastExt) {
+                            boolean wasExt = lastExt;
+                            lastExt = nowExt;
+                            log("hdmi status changed connected=" + wasExt + " -> " + nowExt
+                                    + " armed=" + hangupArmed + " panelOn=" + hangupPanelOn + " vd=" + displayId);
+                            if (!nowExt && hangupArmed) {
+                                boolean wasOff = !hangupPanelOn;
+                                if (wasOff) {
+                                    log("hdmi unplugged while hung: relight internal panel via sleep/wake cycle");
+                                    hangupRelightByPowerCycle("hdmi_unplug", false);
+                                }
+                                hangupHardReset();
+                                log("hdmi unplugged while hung: panel restored ON, power policy normal");
+                            } else if (nowExt && displayId > 0) {
+                                // 插 HDMI 时 ZUI 会把短按电源行为还原成正常睡眠，即便我们仍记得 armed=true 也必须重设 108。
+                                log("hdmi connected while casting -> force re-arm hangup route");
+                                hangupRearm();
+                            }
+                            continue;
+                        }
+                        if (hangupArmed && !hangupPolicyIs108()) {
+                            log("hangup policy lost (system restored normal power behavior) -> re-assert behavior=108 panelOn="
+                                    + hangupPanelOn);
+                            hangupWm(true, !hangupPanelOn);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "y700-hangup-watchdog");
+        t.setDaemon(true);
+        t.start();
     }
 
     // ---------------- 平板实体电源键（pmic_pwrkey，独立节点只含 KEY_POWER）原始监听 ----------------
@@ -772,6 +906,7 @@ public class Injector {
         startPerf(f.getParentFile());
         startRemoteHomeMonitor();
         startPowerKeyMonitor();
+        startHangupWatchdog();
         while (true) {
             if (!f.exists()) {
                 Thread.sleep(500);

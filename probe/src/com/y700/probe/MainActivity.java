@@ -129,6 +129,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     long tpDownTime = 0, tpLastMouse = 0, tpLastScroll = 0;
 
     long lastHomeExecUptime = 0L;
+    long lastHostReclaimUptime = 0L;
     // root 守护从蓝牙遥控器 /dev/input 原始事件识别房子键后广播；覆盖第三方 App 直接持有焦点、宿主收不到按键的状态。
     final BroadcastReceiver remoteHomeReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -179,6 +180,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             h.post(() -> {
                 if (mirror != null) mirror.setHostScreenOn(on);
                 log("hangup panel broadcast on=" + on + " -> mirror.hostScreenOn=" + on);
+                // 挂机点亮内屏/拔线硬还原后，防止厂商副屏桌面占着主屏：稍后把宿主收回 display 0。
+                if (on && casting) h.postDelayed(() -> reclaimHostFront("hangup panel on"), 250);
             });
         }
     };
@@ -2034,6 +2037,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (casting) {
             Display ext = findExternal();
             if (ext != null && tvPres == null) attachTvPresentation();
+            // 拔线后副屏桌面可能被厂商系统迁到主屏抢占焦点：立即及稍后再把宿主收回 display 0。
+            h.postDelayed(() -> reclaimHostFront("display removed " + displayId), 250);
+            h.postDelayed(() -> reclaimHostFront("display removed followup " + displayId), 1200);
         }
         refreshHome();
         refreshBeat();
@@ -2081,6 +2087,25 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.post(homeTick);
     }
 
+    /** 投送期间宿主必须留在平板主屏最前：把 MainActivity 任务拉回 display 0（am0 固定 --display 0，不会落到 VD）。 */
+    void reclaimHostFront(String reason) {
+        if (!casting) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastHostReclaimUptime < 600L) return; // 合并拔线回调/面板亮/首页的多路触发，避免重复 startActivity
+        lastHostReclaimUptime = now;
+        Log.i("Y700Nav", "reclaim host to display0 reason=" + reason);
+        try {
+            Intent back = new Intent(this, MainActivity.class);
+            back.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(back);
+        } catch (Throwable t) {
+            Log.i("Y700Nav", "reclaim host startActivity failed: " + t);
+        }
+        h.postDelayed(() -> {
+            if (casting) Bridge.send("am0 -n com.y700.probe/.MainActivity");
+        }, 120);
+    }
+
     /**
      * 系统 HOME 在框架层被截走，普通 Activity 的 dispatchKeyEvent 收不到。
      * 投送期间宿主被 HOME 带到平板桌面前会回调 onUserLeaveHint：立刻执行一次“主页模式”并把宿主拉回前台。
@@ -2092,17 +2117,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         Log.i("Y700Nav", "system HOME/leave hint while casting -> reclaim host and perform home mode");
         performHomeKey("system HOME");
-        try {
-            Intent back = new Intent(this, MainActivity.class);
-            back.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            startActivity(back);
-        } catch (Throwable t) {
-            Log.i("Y700Nav", "reclaim host startActivity failed: " + t);
-        }
-        // root 守护兜底把宿主任务明确带回 display 0（am0 固定 --display 0；不能落到当前VD）。
-        h.postDelayed(() -> {
-            if (casting) Bridge.send("am0 -n com.y700.probe/.MainActivity");
-        }, 120);
+        reclaimHostFront("user leave hint");
     }
 
     @Override
