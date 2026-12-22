@@ -145,6 +145,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         @Override public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String action = intent.getAction();
+            if ("com.y700.probe.REMOTE_POWER".equals(action)) {
+                onRemotePowerKey();
+                return;
+            }
             if ("com.y700.probe.REMOTE_VOLUME".equals(action)) {
                 onTvRemoteVolumeKey(intent.getIntExtra("code", -1), intent.getIntExtra("value", -1));
                 return;
@@ -164,11 +168,15 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 handleRawOverlayKey(code, value);
                 return;
             }
-            if (pointer == null) return;
             AppInputRouter.Route r = AppInputRouter.active();
-            if (r == null || r.mode != AppInputRouter.MODE_POINTER) return;
-            boolean used = pointer.handleRawKey(code, value);
-            if (!used) Log.i(PointerController.TAG, "raw key not consumed code=" + code + " value=" + value + " active=" + pointer.active + " suspended=" + pointer.suspended);
+            if (r != null && r.mode == AppInputRouter.MODE_POINTER) {
+                if (pointer == null) return;
+                boolean used = pointer.handleRawKey(code, value);
+                if (!used) Log.i(PointerController.TAG, "raw key not consumed code=" + code + " value=" + value + " active=" + pointer.active + " suspended=" + pointer.suspended);
+                return;
+            }
+            // 默认软件假息屏期间遥控器被守护禁用进框架，原生/未配置路由的普通按键由这里还原成 Android KeyEvent 走同一套宿主路由。
+            handleRawRemoteKeyForHost(code, value);
         }
     };
 
@@ -412,6 +420,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             IntentFilter kf = new IntentFilter("com.y700.probe.REMOTE_KEY");
             kf.addAction("com.y700.probe.REMOTE_MENU");
             kf.addAction("com.y700.probe.REMOTE_VOLUME");
+            kf.addAction("com.y700.probe.REMOTE_POWER");
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteKeyReceiver, kf, Context.RECEIVER_EXPORTED);
             else registerReceiver(remoteKeyReceiver, kf);
         } catch (Throwable t) {
@@ -667,6 +676,50 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 code, 0, 0, -1, 0, 0, InputDevice.SOURCE_DPAD);
         boolean used = panel.handleRemoteKey(ev);
         Log.i("Y700Nav", "raw overlay key raw=" + raw + " value=" + value + " -> keycode=" + code + " used=" + used + " owner=" + OWNER_NAMES[remoteOwner]);
+    }
+
+    /**
+     * 原生/未配置路由下把守护回传的 Linux 原始遥控键还原为 Android KeyEvent，交给与硬件键相同的
+     * dispatchKeyEvent → handleSecondScreenKey 路由；HOME/MENU/VOLUME 已有独立旁路广播，这里不重复处理。
+     */
+    void handleRawRemoteKeyForHost(int raw, int value) {
+        if (!casting) return;
+        if (raw == 102 || raw == 172 || raw == 127 || raw == 139 || raw == 116) return;
+        int code;
+        switch (raw) {
+            case 103: code = KeyEvent.KEYCODE_DPAD_UP; break;
+            case 108: code = KeyEvent.KEYCODE_DPAD_DOWN; break;
+            case 105: code = KeyEvent.KEYCODE_DPAD_LEFT; break;
+            case 106: code = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+            case 28: code = KeyEvent.KEYCODE_DPAD_CENTER; break;
+            case 158: code = KeyEvent.KEYCODE_BACK; break;
+            case 63: code = KeyEvent.KEYCODE_F5; break; // 遥控器语音键原始 KEY_F5，原生模式沿用系统键值
+            case 113: code = KeyEvent.KEYCODE_VOLUME_MUTE; break;
+            case 114: code = KeyEvent.KEYCODE_VOLUME_DOWN; break;
+            case 115: code = KeyEvent.KEYCODE_VOLUME_UP; break;
+            case 164: code = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break;
+            case 166: code = KeyEvent.KEYCODE_MEDIA_STOP; break;
+            case 163: code = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            case 165: code = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case 168: code = KeyEvent.KEYCODE_MEDIA_REWIND; break;
+            case 208: code = KeyEvent.KEYCODE_MEDIA_FAST_FORWARD; break;
+            default:
+                Log.i("Y700Nav", "raw native key ignored raw=" + raw + " value=" + value);
+                return;
+        }
+        if (raw == 113 || raw == 114 || raw == 115) {
+            // 遥控器已被禁用，系统不会自己调音量；与指针模式一致，按下沿经守护注入 Android 音量键。
+            if (value == 1) Bridge.send("key " + code + " 0");
+            return;
+        }
+        if (value != 0 && value != 1 && value != 2) return;
+        int action = value == 0 ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN;
+        int repeat = value == 2 ? 1 : 0;
+        long now = SystemClock.uptimeMillis();
+        KeyEvent ev = new KeyEvent(now, now, action, code, repeat, 0, -1, 0, 0, InputDevice.SOURCE_DPAD);
+        boolean used = dispatchKeyEvent(ev);
+        if (value != 2) Log.i("Y700Nav", "raw native key raw=" + raw + " value=" + value + " -> keycode=" + code
+                + " used=" + used + " owner=" + OWNER_NAMES[remoteOwner]);
     }
 
     /** 接管第二屏全部 MENU 键：先本地缓冲，短按只给前台 App 自己的菜单，长按只打开运行中。 */
@@ -1289,11 +1342,32 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (casting && !keepAwake && !screenIsOff) h.postDelayed(castScreenIdle, CAST_IDLE_SLEEP_MS);
     }
 
+    /** 遥控器电源键：只切换软件假息屏，与 Dock「立即息屏」共用 sleepHostNow / wakeFromSoftScreenOff。 */
+    void onRemotePowerKey() {
+        if (!casting) {
+            log("remote power ignored: not casting");
+            return;
+        }
+        if (softScreenOff) {
+            log("remote power -> leave app blackout (toggle OFF)");
+            wakeFromSoftScreenOff("remote power key");
+        } else if (!screenIsOff) {
+            log("remote power -> enter app blackout (toggle ON)");
+            sleepHostNow("remote power key");
+        } else {
+            log("remote power ignored: system screen off but softScreenOff=false");
+        }
+    }
+
     void sleepHostNow(boolean manual) {
+        sleepHostNow(manual ? "button" : "idle timeout");
+    }
+
+    void sleepHostNow(String source) {
         if (!casting || screenIsOff) return;
         h.removeCallbacks(castScreenIdle);
-        // 不用 KEYCODE_SLEEP（系统 Dozing 会停 VD 出帧），也不用厂商 HangUp（会接管硬件电源键并干扰外接电视）。
         // 纯应用层：全屏纯黑遮罩 + 仅本窗口 brightness=0；系统 Awake，VD/解码/GL 预览/电视输出/触控硬件全部正常。
+        // 遥控器电源键、Dock「立即息屏」、2 分钟空闲超时都走这一条路径。
         screenIsOff = true;
         softScreenOff = true;
         try {
@@ -1307,7 +1381,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (blackoutView != null) blackoutView.setVisibility(View.VISIBLE);
         // Preview SurfaceView 是独立合成层，会穿透普通 View 遮罩；黑屏时同时隐藏它，电视输出仍由 Mirror 的 TV EGLSurface 持续绘制。
         if (previewSv != null) previewSv.setVisibility(View.INVISIBLE);
-        log("app blackout ON (" + (manual ? "button" : "idle timeout") + "); system/VD/TV/decoder untouched");
+        log("app blackout ON (" + source + "); system/VD/TV/decoder untouched");
     }
 
     void restoreWindowBrightness() {
@@ -1322,13 +1396,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     void wakeFromSoftScreenOff() {
+        wakeFromSoftScreenOff("touch");
+    }
+
+    void wakeFromSoftScreenOff(String source) {
         if (!softScreenOff) return;
         softScreenOff = false;
         screenIsOff = false;
         if (blackoutView != null) blackoutView.setVisibility(View.GONE);
         if (previewSv != null) previewSv.setVisibility(View.VISIBLE);
         restoreWindowBrightness();
-        log("touch on blackout -> hide overlay + restore preview/window brightness; casting unchanged");
+        log(source + " on blackout -> hide overlay + restore preview/window brightness; casting unchanged");
         resetCastIdleTimer();
         updateChrome();
     }

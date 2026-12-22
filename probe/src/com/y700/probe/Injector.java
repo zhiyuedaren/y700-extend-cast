@@ -143,6 +143,13 @@ public class Injector {
     static final String DP_STATUS_PATH = "/sys/class/drm/card0-DP-1/status";
     // 厂商 108 灭屏方向实测失败时改 true：无线下也由守护直切（厂商只亮不灭时不会重复翻转）
     static final boolean HANGUP_DIRECT_ALWAYS = false;
+    /**
+     * 系统 HAL 息屏挂机（厂商 WMS 108 + HDMI 睡眠/唤醒复亮兜底）总开关。
+     * 当前产品策略固定为 false：遥控器电源键与 Dock「立即息屏」统一走 App 软件假息屏（黑遮罩+窗口亮度0），
+     * 遥控器电源键点一次进入假息屏、再点一次退出。上面的系统挂机实现已真机验证可用，完整保留作为备用；
+     * 需要启用时把此常量改为 true 后重新构建部署（守护会在投送开始时自动接管系统电源键）。
+     */
+    static final boolean SYSTEM_HANGUP_ENABLED = false;
     static volatile boolean hangupArmed = false;  // 厂商短按电源策略 108 已接管
     static volatile boolean hangupPanelOn = true; // 面板状态镜像（true=亮）
     static volatile boolean hangupActive = false; // 挂机中（面板熄灭）
@@ -209,6 +216,10 @@ public class Injector {
     }
 
     static void hangupArmInternal(String why) {
+        if (!SYSTEM_HANGUP_ENABLED) {
+            log("hangup " + why + " skipped: SYSTEM_HANGUP_ENABLED=false (remote power = app software blackout)");
+            return;
+        }
         // (true,false)：厂商入口显式点亮内屏并接管短按策略=108（框架电源键处理器短按=内部面板 toggle，不真实睡眠）。
         boolean ok = hangupWm(true, false);
         hangupArmed = ok;
@@ -304,7 +315,7 @@ public class Injector {
      * 其余情况（插线被吞 / 遥控被抓取）由守护直接调厂商 WMS 方法补偿切换（同一 binder 入口，不经过电源键路径）。
      */
     static void onPowerRawPress(String src) {
-        if (!hangupArmed) return; // 未 arm：电源键保持系统正常语义（睡眠），不干预
+        if (!SYSTEM_HANGUP_ENABLED || !hangupArmed) return; // 备用系统挂机未启用/未 arm：不干预面板电源
         if (hangupRelighting) { log("hangup press ignored while relighting src=" + src); return; }
         long now = SystemClock.uptimeMillis();
         if (now - lastPowerRawUptime < 250L) return;
@@ -604,9 +615,18 @@ public class Injector {
     /** 原始 EV_KEY 的统一处理：非抓取时只观察 HOME；指针模式独占抓取时把所有按键广播给 App 路由。 */
     static void handleRawRemoteEvent(int type, int code, int value, String path, String label, boolean grabbed) {
         if (type != 1) return;
-        // 电源键（遥控器 KEY_POWER=116）：投送 arm 后由守护路由为息屏挂机切换；不再广播/转发给指针引擎。
-        if (code == 116 && value == 1) {
-            onPowerRawPress("remote");
+        // 遥控器 KEY_POWER=116：默认只广播给 App 切换软件假息屏；备用系统挂机开启时才走 HAL 挂机路由。
+        if (code == 116) {
+            if (SYSTEM_HANGUP_ENABLED) {
+                if (value == 1) onPowerRawPress("remote");
+                return;
+            }
+            if (value == 1) {
+                // 投送期间软件电源保护已让系统收不到遥控器任何按键（含 KEY_POWER），守护原始 fd 仍能读到；
+                // 这里只负责把电源键按下沿交给 App，切换与 Dock 同一套软件假息屏。系统真实睡眠不会发生。
+                log("remote raw power down node=" + path + " -> REMOTE_POWER (toggle app software blackout)");
+                broadcastRemote(new android.content.Intent("com.y700.probe.REMOTE_POWER"));
+            }
             return;
         }
         if (grabbed) {
@@ -627,7 +647,8 @@ public class Injector {
         }
         // 实体菜单键在这把遥控器上实际是 KEY_COMPOSE(127) scan0x65；部分遥控器也可能是 KEY_MENU(139)。
         // pointer 模式由 REMOTE_KEY 交给 PointerController 统一计时；原生/未配置模式在此旁路广播给宿主做全局长按判定。
-        if (!grabbed && (code == 127 || code == 139) && (value == 0 || value == 1 || value == 2)) {
+        // 软件电源保护期间遥控器被 disable（owner=2、grabbed=true），原生模式仍要旁路广播菜单键；pointer owner=1 由 App 指针引擎处理。
+        if ((!grabbed || remoteCaptureOwner == 2) && (code == 127 || code == 139) && (value == 0 || value == 1 || value == 2)) {
             android.content.Intent m = new android.content.Intent("com.y700.probe.REMOTE_MENU");
             m.putExtra("code", code);
             m.putExtra("value", value);
@@ -671,6 +692,8 @@ public class Injector {
     static final int EVIOCGRAB = 0x40044590;
     static final Object remoteGrabLock = new Object();
     static volatile boolean remoteGrabWanted = false;
+    // 默认软件假息屏模式：投送期间也禁用遥控器设备，防止物理 KEY_POWER 触发系统真实睡眠；raw fd 继续广播给 App。
+    static volatile boolean softwareCaptureWanted = false;
     static final java.util.ArrayList<RemoteGrab> remoteGrabs = new java.util.ArrayList<>();
     static Method osIoctlInt;
     static boolean osIoctlResolved = false;
@@ -790,10 +813,37 @@ public class Injector {
         setRemoteCapture(want ? 1 : 0);
     }
 
-    /** mode: 0释放, 1 pointer模式接管, 2 原生App上打开任务浮层时临时接管。 */
+    /** 默认软件假息屏：投送开始/停止时启用/释放“系统收不到遥控器按键、原始 fd 仍交给 App”的保护。 */
+    static void setSoftwareRemoteCapture(boolean want) {
+        synchronized (remoteGrabLock) {
+            softwareCaptureWanted = want && !SYSTEM_HANGUP_ENABLED;
+            if (softwareCaptureWanted) {
+                if (!remoteGrabWanted || remoteDisabledIds.isEmpty()) {
+                    setRemoteCapture(2);
+                    log("software power guard requested grabbed=" + remoteGrabWanted + " owner=" + remoteCaptureOwner);
+                } else {
+                    log("software power guard keep existing capture owner=" + remoteCaptureOwner);
+                }
+            } else {
+                softwareCaptureWanted = false;
+                if (remoteGrabWanted && !remoteDisabledIds.isEmpty() && remoteCaptureOwner == 2) {
+                    releaseRemoteGrabLocked("software_power_off");
+                }
+            }
+        }
+    }
+
+    /** mode: 0释放, 1 pointer模式接管, 2 原生App浮层临时接管 / 默认软件电源保护接管。 */
     static void setRemoteCapture(int mode) {
         synchronized (remoteGrabLock) {
             if (mode == 0) {
+                // pointer 模式退出时若投送仍在进行，软件电源保护需要继续保持遥控器被禁用（由 owner=2 接管）。
+                if (softwareCaptureWanted && !SYSTEM_HANGUP_ENABLED && displayId > 0
+                        && remoteGrabWanted && !remoteDisabledIds.isEmpty()) {
+                    remoteCaptureOwner = 2;
+                    log("remote capture kept for software power guard owner=2");
+                    return;
+                }
                 if (remoteGrabWanted || !remoteDisabledIds.isEmpty()) releaseRemoteGrabLocked("mode_native");
                 return;
             }
@@ -838,7 +888,11 @@ public class Injector {
             if (on) {
                 setRemoteCapture(2);
             } else if (remoteCaptureOwner == 2) {
-                releaseRemoteGrabLocked("overlay_off");
+                if (softwareCaptureWanted && !SYSTEM_HANGUP_ENABLED && displayId > 0) {
+                    log("overlay_capture off keep remote capture for software power guard");
+                } else {
+                    releaseRemoteGrabLocked("overlay_off");
+                }
             } else {
                 log("overlay_capture off ignored owner=" + remoteCaptureOwner + " keepGrab=" + remoteGrabWanted);
             }
@@ -906,7 +960,12 @@ public class Injector {
         startPerf(f.getParentFile());
         startRemoteHomeMonitor();
         startPowerKeyMonitor();
-        startHangupWatchdog();
+        if (SYSTEM_HANGUP_ENABLED) {
+            startHangupWatchdog();
+            log("power policy: SYSTEM HANGUP ENABLED (backup HAL route)");
+        } else {
+            log("power policy: APP SOFTWARE BLACKOUT (remote power toggles dock-style fake sleep); system hangup backup disabled");
+        }
         while (true) {
             if (!f.exists()) {
                 Thread.sleep(500);
@@ -924,6 +983,7 @@ public class Injector {
                     }
                 }
                 log("fifo closed");
+                setSoftwareRemoteCapture(false);
                 setRemoteGrab(false);
                 imeOff();
                 hangupHardReset();
@@ -978,8 +1038,13 @@ public class Injector {
         } else if (cmd.equals("id") && p.length >= 2) {
             displayId = Integer.parseInt(p[1]);
             log("display=" + displayId);
-            // 投送开始（vd>0）自动 arm 电源键息屏挂机路由；停止（<=0）自动 disarm。
-            if (displayId > 0) hangupArm(); else hangupDisarm();
+            if (displayId > 0) {
+                if (SYSTEM_HANGUP_ENABLED) hangupArm();
+                else setSoftwareRemoteCapture(true); // 默认：投送期间禁用遥控器进框架，原始键交给 App 做软件假息屏/原生路由
+            } else {
+                setSoftwareRemoteCapture(false);
+                if (SYSTEM_HANGUP_ENABLED) hangupDisarm();
+            }
         } else if (cmd.equals("input_mode") && p.length >= 2) {
             boolean pointer = "pointer".equals(p[1]);
             log("input_mode=" + p[1] + " remoteGrab=" + pointer);
@@ -1084,12 +1149,16 @@ public class Injector {
         } else if (cmd.equals("hangup_disarm")) {
             hangupHardReset();
         } else if (cmd.equals("hangup_toggle")) {
-            // 调试：守护直接切换（不经过电源键路由），插线/无线通用
-            hangupPanelOn = !hangupPanelOn;
-            hangupActive = !hangupPanelOn;
-            hangupApplyDirect(hangupPanelOn);
-            hangupBroadcastPanel(hangupPanelOn);
-            log("hangup toggle(direct) panelOn=" + hangupPanelOn + " active=" + hangupActive);
+            if (!SYSTEM_HANGUP_ENABLED) {
+                log("hangup toggle skipped: SYSTEM_HANGUP_ENABLED=false");
+            } else {
+                // 调试：守护直接切换（不经过电源键路由），插线/无线通用
+                hangupPanelOn = !hangupPanelOn;
+                hangupActive = !hangupPanelOn;
+                hangupApplyDirect(hangupPanelOn);
+                hangupBroadcastPanel(hangupPanelOn);
+                log("hangup toggle(direct) panelOn=" + hangupPanelOn + " active=" + hangupActive);
+            }
         } else if (cmd.equals("hangup_press")) {
             // 调试：模拟一次真实电源键按下（走完整路由：厂商108或插线补偿）
             onPowerRawPress("fifo");
@@ -1424,6 +1493,7 @@ public class Injector {
     /** 首页确认彻底退出：先结束当前虚拟屏上打开的全部应用任务，再释放虚拟屏；宿主进程由 App 结束。 */
     static void exitCleanup() {
         new Thread(() -> {
+            setSoftwareRemoteCapture(false);
             hangupHardReset(); // 彻底退出：先还原电源策略与面板，再清理虚拟屏
             int id = activeVdId;
             if (vd != null && id > 0) {
