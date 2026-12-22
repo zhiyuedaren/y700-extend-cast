@@ -94,6 +94,18 @@ final class AppInputRouter {
         }
     }
 
+    /** 设置/清除用户显式模式；传 MODE_UNCONFIGURED 清除覆盖，回到第一层默认判断。 */
+    static boolean setConfiguredMode(Context c, String pkg, int mode) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        SharedPreferences.Editor ed = prefs(c).edit();
+        if (mode == MODE_UNCONFIGURED) ed.remove(KEY_PREFIX + pkg);
+        else if (mode == MODE_TV_NATIVE) ed.putString(KEY_PREFIX + pkg, "tv_native");
+        else if (mode == MODE_POINTER) ed.putString(KEY_PREFIX + pkg, "pointer");
+        else if (mode == MODE_SEMANTIC) ed.putString(KEY_PREFIX + pkg, "semantic");
+        else return false;
+        return ed.commit();
+    }
+
     static int parseConfiguredMode(String raw) {
         if (raw == null) return MODE_UNCONFIGURED;
         if ("tv_native".equals(raw) || "native".equals(raw) || "tv".equals(raw) || "passthrough".equals(raw)) return MODE_TV_NATIVE;

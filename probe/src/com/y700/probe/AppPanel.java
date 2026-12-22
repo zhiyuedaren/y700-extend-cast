@@ -68,6 +68,7 @@ public class AppPanel extends View {
     static final int COL_TEXT = 0xFFF1F5F2, COL_SOFT = 0xFFDDE9E3, COL_DIM = 0xFF93A89F, COL_FAINT = 0xFF63786F;
     static final int COL_JADE = 0xFF4ADEA8, COL_JADE_SOFT = 0xFF7BEBC2, COL_INK = 0xFF052017;
     static final int COL_CORAL = 0xFFFF7A76, COL_CORAL_TEXT = 0xFFFFADA7, COL_AMBER = 0xFFF2B866, COL_BLUE = 0xFF7DB7E8;
+    static final int COL_PINK = 0xFFFF198F, COL_PINK_TEXT = 0xFFFF8BC8;
     static final String[] CAT_NAMES = {"影音", "游戏", "社交", "办公", "工具", "系统"};
     static final String[] CAT_GLYPHS = {"影", "游", "社", "办", "工", "系"};
     static final int[] CAT_GLYPH_FG = {0xFFFFB39A, 0xFFF2C578, 0xFF7BEBC2, 0xFF9ACBF2, 0xFFCAB6F0, 0xFFA9B9B2};
@@ -164,6 +165,14 @@ public class AppPanel extends View {
     static final int DIALOG_NONE = 0, DIALOG_CANCEL = 1, DIALOG_CONFIRM = 2;
     int downDialog = DIALOG_NONE;
 
+    // 应用库长按小卡片：操作方式（TV原生/指针）+ 钉到首页/取消。
+    static final int ACTION_HIT_NONE = 0, ACTION_HIT_CLOSE = 1, ACTION_HIT_PIN = 2, ACTION_HIT_NATIVE = 3, ACTION_HIT_POINTER = 4;
+    static final int ACTION_FOCUS_PIN = 0, ACTION_FOCUS_NATIVE = 1, ACTION_FOCUS_POINTER = 2;
+    boolean actionCardOpen = false, actionOkPressed = false;
+    AppItem actionItem;
+    int actionFocus = ACTION_FOCUS_PIN, downActionHit = ACTION_HIT_NONE;
+    RectF rActionCard = new RectF(), rActionClose = new RectF(), rActionPin = new RectF(), rActionNative = new RectF(), rActionPointer = new RectF();
+
     public AppPanel(Context c) {
         super(c);
         setBackground(null);
@@ -195,6 +204,7 @@ public class AppPanel extends View {
         h.removeCallbacks(remoteLongPressTask);
         remoteOkHeld = false; remoteLongFired = false;
         remoteDialogVisible = false; remoteDialogPressed = false; remoteDialogFocus = 1;
+        actionCardOpen = false; actionItem = null; actionOkPressed = false; downActionHit = ACTION_HIT_NONE;
         tasksEmptiedByPanel = false;
         if (tab == 0) {
             // 每次进入应用抽屉都从“全部”顶部开始，默认遥控焦点是第一张 App 卡片。
@@ -412,7 +422,8 @@ public class AppPanel extends View {
         drawSidebar(c);
         if (tab == 0) drawLibrary(c); else drawTasks(c);
         if (dialogType == 0) drawSnack(c); else drawDialog(c);
-        if (remoteVisible && dialogType == 0) drawRemoteFocus(c);
+        if (remoteVisible && dialogType == 0 && !actionCardOpen) drawRemoteFocus(c);
+        if (actionCardOpen && tab == 0) drawActionCard(c);
         c.restore();
     }
 
@@ -518,6 +529,98 @@ public class AppPanel extends View {
     }
 
     // ---------------- 应用库 ----------------
+    int effectiveInputMode(AppItem a) {
+        if (a == null) return AppInputRouter.MODE_UNCONFIGURED;
+        int cfg = AppInputRouter.parseConfiguredMode(AppInputRouter.configuredRaw(getContext(), a.pkg));
+        if (cfg != AppInputRouter.MODE_UNCONFIGURED) return cfg;
+        if (AppInputRouter.hasLeanbackEntry(getContext(), a.pkg)) return AppInputRouter.MODE_TV_NATIVE;
+        return AppInputRouter.MODE_UNCONFIGURED;
+    }
+
+    boolean hasUserMode(AppItem a) {
+        return a != null && AppInputRouter.parseConfiguredMode(AppInputRouter.configuredRaw(getContext(), a.pkg)) != AppInputRouter.MODE_UNCONFIGURED;
+    }
+
+    void drawModeBadge(Canvas c, float cx, float cy, int mode) {
+        String label; int bg, stroke, fg;
+        if (mode == AppInputRouter.MODE_POINTER) {
+            label = "指针"; bg = 0x30FF198F; stroke = 0x99FF198F; fg = COL_PINK_TEXT;
+        } else if (mode == AppInputRouter.MODE_TV_NATIVE) {
+            label = "TV原生"; bg = 0x244ADEA8; stroke = 0x804ADEA8; fg = COL_JADE_SOFT;
+        } else {
+            label = "默认"; bg = 0x12FFFFFF; stroke = 0x2EFFFFFF; fg = 0xFFA8BDB2;
+        }
+        TextPaint p = fp(10.5f, fg, U.BOLD);
+        p.setTextAlign(Paint.Align.CENTER);
+        float w = p.measureText(label) + 20f, hh = 21f;
+        U.rr(c, cx - w / 2f, cy - hh / 2f, w, hh, 10f, U.fill(bg));
+        U.rr(c, cx - w / 2f, cy - hh / 2f, w, hh, 10f, U.stroke(stroke, 1f));
+        c.drawText(label, cx, cy + 5f, p);
+        p.setTextAlign(Paint.Align.LEFT);
+    }
+
+    void drawActionModeButton(Canvas c, RectF r, String title, String desc, boolean nativeMode, boolean current, boolean focused) {
+        int accent = nativeMode ? COL_JADE : COL_PINK;
+        int accentText = nativeMode ? COL_JADE_SOFT : COL_PINK_TEXT;
+        int bg = current ? (nativeMode ? 0x264ADEA8 : 0x30FF198F) : 0x0DFFFFFF;
+        int border = current ? (accent & 0x00FFFFFF) | 0xAA000000 : 0x24FFFFFF;
+        U.rr(c, r.left, r.top, r.width(), r.height(), 17f, U.fill(bg));
+        U.rr(c, r.left, r.top, r.width(), r.height(), 17f, U.stroke(border, current ? 2f : 1f));
+        if (focused) {
+            Paint glow = U.stroke((accent & 0x00FFFFFF) | 0x55000000, 8f);
+            U.rr(c, r.left - 2f, r.top - 2f, r.width() + 4f, r.height() + 4f, 19f, glow);
+            U.rr(c, r.left - 2f, r.top - 2f, r.width() + 4f, r.height() + 4f, 19f, U.stroke(0xFFF2FFF8, 3f));
+        }
+        c.drawText(title, r.left + 20f, r.top + 34f, fp(17f, current ? accentText : COL_TEXT, U.BOLD));
+        c.drawText(desc, r.left + 20f, r.top + 58f, fp(12.5f, COL_DIM, U.SANS));
+    }
+
+    void drawActionCard(Canvas c) {
+        if (actionItem == null) return;
+        AppItem a = actionItem;
+        int mode = effectiveInputMode(a);
+        boolean pinned = isPinned(a);
+        c.drawRect(0, 0, W, H, U.fill(0xB8000000));
+        float cw = 720f, ch = 404f, left = (W - cw) / 2f, top = 286f;
+        rActionCard.set(left, top, left + cw, top + ch);
+        U.rr(c, left + 4f, top + 10f, cw, ch, 28f, U.fill(0x66000000));
+        U.rr(c, left, top, cw, ch, 28f, U.fill(0xF514211C));
+        U.rr(c, left, top, cw, ch, 28f, U.stroke(0x704ADEA8, 1.5f));
+        TextPaint tp = fp(22f, COL_TEXT, U.BOLD);
+        c.drawText(ellipsize(a.label, tp, cw - 150f), left + 34f, top + 52f, tp);
+        String state = mode == AppInputRouter.MODE_POINTER ? "指针模式（已设置）"
+                : (mode == AppInputRouter.MODE_TV_NATIVE ? (hasUserMode(a) ? "TV 原生（已设置）" : "TV 原生（自动默认）") : "默认方式");
+        String sub = "当前：" + state + " · " + (pinned ? "已钉到首页" : "未钉到首页");
+        c.drawText(sub, left + 34f, top + 82f, fp(14f, COL_DIM, U.SANS));
+        rActionClose.set(left + cw - 58f, top + 18f, left + cw - 18f, top + 58f);
+        Paint xp = U.stroke(0xFFB8CEC3, 2.4f);
+        xp.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(rActionClose.left + 10f, rActionClose.top + 13f, rActionClose.right - 10f, rActionClose.bottom - 13f, xp);
+        c.drawLine(rActionClose.right - 10f, rActionClose.top + 13f, rActionClose.left + 10f, rActionClose.bottom - 13f, xp);
+        c.drawText("操作方式", left + 34f, top + 128f, fp(15f, COL_SOFT, U.MED));
+        rActionNative.set(left + 34f, top + 144f, left + 342f, top + 218f);
+        rActionPointer.set(left + cw - 342f, top + 144f, left + cw - 34f, top + 218f);
+        drawActionModeButton(c, rActionNative, "TV 原生", "方向键原样交给应用", true,
+                mode == AppInputRouter.MODE_TV_NATIVE, actionFocus == ACTION_FOCUS_NATIVE);
+        drawActionModeButton(c, rActionPointer, "指针模式", "粉红鼠标移动/点击/语音滚动", false,
+                mode == AppInputRouter.MODE_POINTER, actionFocus == ACTION_FOCUS_POINTER);
+        c.drawText("首页快捷方式", left + 34f, top + 262f, fp(15f, COL_SOFT, U.MED));
+        rActionPin.set(left + 34f, top + 276f, left + cw - 34f, top + 338f);
+        boolean pinFocus = actionFocus == ACTION_FOCUS_PIN;
+        int pinAccent = pinned ? COL_AMBER : COL_JADE_SOFT;
+        U.rr(c, rActionPin.left, rActionPin.top, rActionPin.width(), rActionPin.height(), 17f,
+                U.fill(pinFocus ? (pinned ? 0x2AF2B866 : 0x244ADEA8) : 0x0DFFFFFF));
+        U.rr(c, rActionPin.left, rActionPin.top, rActionPin.width(), rActionPin.height(), 17f,
+                U.stroke(pinFocus ? 0x88FFFFFF : 0x24FFFFFF, pinFocus ? 2f : 1f));
+        if (pinFocus) U.rr(c, rActionPin.left - 2f, rActionPin.top - 2f, rActionPin.width() + 4f, rActionPin.height() + 4f, 19f, U.stroke(0xFFF2FFF8, 3f));
+        U.iconPin(c, rActionPin.left + 32f, rActionPin.top + rActionPin.height() / 2f, 21f, pinAccent);
+        c.drawText(pinned ? "从首页移除" : "钉到首页", rActionPin.left + 58f, rActionPin.top + 38f, fp(16f, pinFocus ? COL_TEXT : COL_SOFT, U.BOLD));
+        TextPaint hp = fp(12.5f, COL_FAINT, U.SANS);
+        hp.setTextAlign(Paint.Align.CENTER);
+        c.drawText("↑↓ 选择操作 · ←→ 切换模式 · OK 确认 · Back 关闭", left + cw / 2f, top + 378f, hp);
+        hp.setTextAlign(Paint.Align.LEFT);
+    }
+
     void drawLibrary(Canvas c) {
         c.drawText("应用库", 296, 66, fp(35, 0xFFF4F8F5, U.BOLD));
         if (remoteVisible && remoteZone == REMOTE_ZONE_SIDEBAR) {
@@ -528,14 +631,12 @@ public class AppPanel extends View {
         } else if (remoteVisible && loaded) {
             AppItem ra = remoteFocusedDataItem();
             if (ra != null) {
-                boolean rp = isPinned(ra);
-                String hint = rp ? "遥控：长按 OK 解除钉到首页" : "遥控：长按 OK 钉到首页";
-                c.drawText(hint + " · 点按 OK 打开应用", 296, 99, fp(14.5f, rp ? COL_AMBER : COL_JADE_SOFT, U.MED));
+                c.drawText("短按 OK 启动 · 长按 OK 设置操作方式或首页固定", 296, 99, fp(14.5f, COL_JADE_SOFT, U.MED));
             } else {
-                c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
+                c.drawText("按用途归类 · 短按打开 · 长按设置操作方式或首页固定", 296, 99, fp(14, COL_DIM, U.SANS));
             }
         } else {
-            c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
+            c.drawText("按用途归类 · 短按打开 · 长按设置操作方式或首页固定", 296, 99, fp(14, COL_DIM, U.SANS));
         }
         // 已固定概览条
         U.rr(c, 296, 122, 1264, 68, 20, U.fill(0x1A4ADEA8));
@@ -565,7 +666,7 @@ public class AppPanel extends View {
             sx += w + 9;
         }
         TextPaint tip = fp(12.5f, 0xFF829A90, U.SANS); tip.setTextAlign(Paint.Align.RIGHT);
-        c.drawText("亮起的图钉 = 已固定 · 点按即可取消", 1540, 160, tip); tip.setTextAlign(Paint.Align.LEFT);
+        c.drawText("亮起的图钉 = 已固定 · 长按卡片管理操作方式与首页固定", 1540, 160, tip); tip.setTextAlign(Paint.Align.LEFT);
 
         cardHits.clear();
         if (!loaded) {
@@ -621,11 +722,12 @@ public class AppPanel extends View {
                     U.rr(c, x, yy, cw, 128, 21, U.fill(0x0DFFFFFF));
                     U.rr(c, x, yy, cw, 128, 21, U.stroke(0x13FFFFFF, 1));
                 }
-                drawIcon(c, a.icon, x + cw / 2, yy + 49, 58, a.label);
+                drawIcon(c, a.icon, x + cw / 2, yy + 44, 52, a.label);
                 TextPaint lp = fp(15, pinned ? 0xFFF3F8F5 : 0xFFE6EFEA, U.SANS); lp.setTextAlign(Paint.Align.CENTER);
                 String lbl = ellipsize(a.label, lp, cw - 24);
-                c.drawText(lbl, x + cw / 2, yy + 103, lp); lp.setTextAlign(Paint.Align.LEFT);
-                // 可见图钉
+                c.drawText(lbl, x + cw / 2, yy + 94, lp); lp.setTextAlign(Paint.Align.LEFT);
+                drawModeBadge(c, x + cw / 2, yy + 112, effectiveInputMode(a));
+                // 可见图钉：只显示固定状态，点击也进入小卡片修改而不直接切换
                 float px = x + cw - 42, py = yy + 10;
                 if (pinned) {
                     U.rr(c, px, py, 32, 32, 11, U.fill(0xFF42D8A1));
@@ -1266,6 +1368,103 @@ public class AppPanel extends View {
         Log.i("Y700Panel", "pin toggle source=" + source + " app=" + a.label + " nowPinned=" + now);
     }
 
+    void openActionCard(AppItem a, String source) {
+        if (a == null || tab != 0) return;
+        actionCardOpen = true; actionItem = a; actionFocus = ACTION_FOCUS_PIN; actionOkPressed = false; downActionHit = ACTION_HIT_NONE;
+        snackUntil = 0L;
+        h.removeCallbacks(remoteLongPressTask); h.removeCallbacks(longPressTask);
+        remoteOkHeld = false; remoteLongFired = false;
+        remoteZone = REMOTE_ZONE_APP;
+        remoteAppKey = a.key();
+        invalidate();
+        Log.i("Y700Panel", "action card OPEN source=" + source + " app=" + a.label + " pkg=" + a.pkg + " focus=pin mode=" + effectiveInputMode(a));
+    }
+
+    void closeActionCard(String why) {
+        if (!actionCardOpen) return;
+        AppItem a = actionItem;
+        actionCardOpen = false; actionOkPressed = false; actionItem = null; downActionHit = ACTION_HIT_NONE;
+        invalidate();
+        Log.i("Y700Panel", "action card CLOSE reason=" + why + " app=" + (a == null ? "?" : a.label));
+    }
+
+    void configureInputMode(AppItem a, int mode) {
+        if (a == null) return;
+        boolean ok = AppInputRouter.setConfiguredMode(getContext(), a.pkg, mode);
+        String label = mode == AppInputRouter.MODE_POINTER ? "指针模式" : "TV 原生";
+        snackMsg = (ok ? "已把「" + a.label + "」操作方式设为 " + label : "保存失败：「" + a.label + "」操作方式未改变");
+        snackAction = ""; snackItem = a; snackUntil = SystemClock.uptimeMillis() + 3800L;
+        h.postDelayed(invalidateTask, 4200);
+        invalidate();
+        Log.i("Y700Panel", "mode set app=" + a.label + " pkg=" + a.pkg + " mode=" + AppInputRouter.MODE_NAMES[mode] + " saved=" + ok);
+    }
+
+    void performActionCardFocus() {
+        AppItem a = actionItem;
+        if (a == null) return;
+        int f = actionFocus;
+        if (f == ACTION_FOCUS_PIN) {
+            togglePinItem(a, "action_card");
+            closeActionCard("pin_applied");
+        } else {
+            int mode = f == ACTION_FOCUS_POINTER ? AppInputRouter.MODE_POINTER : AppInputRouter.MODE_TV_NATIVE;
+            configureInputMode(a, mode);
+            closeActionCard("mode_applied_" + AppInputRouter.MODE_NAMES[mode]);
+        }
+    }
+
+    int hitActionCard(float x, float y) {
+        if (rActionClose.contains(x, y)) return ACTION_HIT_CLOSE;
+        if (rActionPin.contains(x, y)) return ACTION_HIT_PIN;
+        if (rActionNative.contains(x, y)) return ACTION_HIT_NATIVE;
+        if (rActionPointer.contains(x, y)) return ACTION_HIT_POINTER;
+        return ACTION_HIT_NONE;
+    }
+
+    boolean handleActionCardKey(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+        boolean ok = HomeView.isOkKey(code);
+        int dir = HomeView.directionOf(code);
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) closeActionCard("back");
+            return true;
+        }
+        if (dir >= 0) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                actionOkPressed = false;
+                if (dir == HomeView.DIR_DOWN) {
+                    actionFocus = ACTION_FOCUS_PIN;
+                } else if (dir == HomeView.DIR_UP) {
+                    if (actionFocus == ACTION_FOCUS_PIN) {
+                        actionFocus = effectiveInputMode(actionItem) == AppInputRouter.MODE_POINTER ? ACTION_FOCUS_POINTER : ACTION_FOCUS_NATIVE;
+                    }
+                } else if (actionFocus != ACTION_FOCUS_PIN) {
+                    if (dir == HomeView.DIR_LEFT) actionFocus = ACTION_FOCUS_NATIVE;
+                    else if (dir == HomeView.DIR_RIGHT) actionFocus = ACTION_FOCUS_POINTER;
+                }
+                invalidate();
+                String fn = actionFocus == ACTION_FOCUS_PIN ? "pin" : (actionFocus == ACTION_FOCUS_NATIVE ? "native" : "pointer");
+                Log.i("Y700Panel", "action card focus=" + fn);
+            }
+            return true;
+        }
+        if (ok) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0) actionOkPressed = true;
+                invalidate();
+            } else if (action == KeyEvent.ACTION_UP) {
+                if (actionOkPressed) {
+                    actionOkPressed = false;
+                    performActionCardFocus();
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     final Runnable remoteLongPressTask = new Runnable() {
         @Override public void run() {
             if (!remoteOkHeld || !remoteVisible || dialogType != 0) return;
@@ -1291,8 +1490,7 @@ public class AppPanel extends View {
             if (idx < 0 || idx >= cardHits.size()) return;
             AppItem a = cardHits.get(idx).item;
             remoteLongFired = true;
-            togglePinItem(a, "remote_long");
-            invalidate();
+            openActionCard(a, "remote_long");
         }
     };
 
@@ -1372,6 +1570,7 @@ public class AppPanel extends View {
     public boolean handleRemoteKey(KeyEvent ev) {
         if (getVisibility() != VISIBLE) return false;
         int code = ev.getKeyCode(), action = ev.getAction();
+        if (actionCardOpen) return handleActionCardKey(ev);
         if (dialogType != 0) return handleTaskDialogKey(ev);
         boolean ok = HomeView.isOkKey(code);
         int dir = HomeView.directionOf(code);
@@ -1504,6 +1703,14 @@ public class AppPanel extends View {
         if (act == MotionEvent.ACTION_DOWN) {
             moved = false; longFired = false; downInSnack = false;
             downX = x; downY = y; downT = SystemClock.uptimeMillis();
+            if (actionCardOpen) {
+                downActionHit = hitActionCard(x, y);
+                if (remoteVisible || remoteOkHeld) {
+                    remoteVisible = false; remoteOkHeld = false; remoteLongFired = false;
+                    h.removeCallbacks(remoteLongPressTask); invalidate();
+                }
+                return true;
+            }
             if (remoteVisible || remoteOkHeld || remoteDialogVisible || remoteDialogPressed) {
                 remoteVisible = false; remoteOkHeld = false; remoteLongFired = false;
                 remoteDialogVisible = false; remoteDialogPressed = false;
@@ -1531,6 +1738,7 @@ public class AppPanel extends View {
             return true;
         }
         if (act == MotionEvent.ACTION_MOVE) {
+            if (actionCardOpen) return true;
             if (dialogType != 0) return true;
             float dx = Math.abs(x - downX), dy = Math.abs(y - downY);
             if (!moved && (dx > SLOP || dy > SLOP)) {
@@ -1546,6 +1754,21 @@ public class AppPanel extends View {
         }
         if (act == MotionEvent.ACTION_UP) {
             h.removeCallbacks(longPressTask);
+            if (actionCardOpen) {
+                if (longFired) { longFired = false; downActionHit = ACTION_HIT_NONE; return true; }
+                int hit = hitActionCard(x, y);
+                int down = downActionHit;
+                downActionHit = ACTION_HIT_NONE;
+                if (hit == down && hit != ACTION_HIT_NONE) {
+                    if (hit == ACTION_HIT_CLOSE) closeActionCard("touch_x");
+                    else if (hit == ACTION_HIT_PIN) { actionFocus = ACTION_FOCUS_PIN; performActionCardFocus(); }
+                    else if (hit == ACTION_HIT_NATIVE) { actionFocus = ACTION_FOCUS_NATIVE; performActionCardFocus(); }
+                    else if (hit == ACTION_HIT_POINTER) { actionFocus = ACTION_FOCUS_POINTER; performActionCardFocus(); }
+                } else if (hit == ACTION_HIT_NONE && down == ACTION_HIT_NONE) {
+                    closeActionCard("touch_outside");
+                }
+                return true;
+            }
             if (dialogType != 0) {
                 int db = rDialogCancel.contains(x, y) ? DIALOG_CANCEL : (rDialogConfirm.contains(x, y) ? DIALOG_CONFIRM : DIALOG_NONE);
                 if (db != DIALOG_NONE && db == downDialog) {
@@ -1574,7 +1797,8 @@ public class AppPanel extends View {
             return true;
         }
         if (act == MotionEvent.ACTION_CANCEL) {
-            h.removeCallbacks(longPressTask); downInSnack = false;
+            h.removeCallbacks(longPressTask); downInSnack = false; downActionHit = ACTION_HIT_NONE;
+            if (actionCardOpen) { actionOkPressed = false; invalidate(); return true; }
             remoteOkHeld = false; remoteLongFired = false; h.removeCallbacks(remoteLongPressTask);
             return true;
         }
@@ -1592,7 +1816,7 @@ public class AppPanel extends View {
                 remoteSidebar = sidebarOrdForCategory(category);
                 remoteAppKey = a.key();
                 remoteVisible = false;
-                togglePinItem(a, "touch_long");
+                openActionCard(a, "touch_long");
                 return;
             }
             if (downKind != HIT_TASK_CARD || downIdx < 0 || downIdx >= taskHits.size()) return;
@@ -1654,7 +1878,7 @@ public class AppPanel extends View {
             remoteSidebar = sidebarOrdForCategory(category);
             remoteAppKey = a.key();
             remoteVisible = false;
-            togglePinItem(a, "touch_pin_icon");
+            openActionCard(a, "touch_pin_icon");
             return;
         }
         if (kind == HIT_APP && idx >= 0 && idx < cardHits.size()) {
