@@ -412,8 +412,11 @@ public class Injector {
         imEnableDevice = cls.getDeclaredMethod("enableInputDevice", int.class); imEnableDevice.setAccessible(true);
     }
 
+    static volatile int remoteCaptureOwner = 0; // 0=未抓取, 1=pointer模式, 2=宿主任务浮层临时接管
+
     static void releaseRemoteGrabLocked(String why) {
         remoteGrabWanted = false; // 先停回传，再恢复系统分发
+        remoteCaptureOwner = 0;
         for (Integer id : remoteDisabledIds) {
             try {
                 resolveInputDeviceMethods();
@@ -432,13 +435,24 @@ public class Injector {
      * 当前设备 ART 不暴露三参数 Os.ioctlInt，故不用 EVIOCGRAB；此路径需真机验证禁用后原始 fd 是否仍持续收到事件。
      */
     static void setRemoteGrab(boolean want) {
+        setRemoteCapture(want ? 1 : 0);
+    }
+
+    /** mode: 0释放, 1 pointer模式接管, 2 原生App上打开任务浮层时临时接管。 */
+    static void setRemoteCapture(int mode) {
         synchronized (remoteGrabLock) {
-            if (!want) {
+            if (mode == 0) {
                 if (remoteGrabWanted || !remoteDisabledIds.isEmpty()) releaseRemoteGrabLocked("mode_native");
                 return;
             }
-            if (remoteGrabWanted && !remoteDisabledIds.isEmpty()) return;
+            if (remoteGrabWanted && !remoteDisabledIds.isEmpty()) {
+                if (mode == 1) remoteCaptureOwner = 1;
+                else if (remoteCaptureOwner == 0) remoteCaptureOwner = 2;
+                log("remote capture keep owner=" + remoteCaptureOwner + " request=" + mode);
+                return;
+            }
             remoteGrabWanted = true;
+            remoteCaptureOwner = mode;
             try {
                 resolveInputDeviceMethods();
                 int[] ids = (int[]) imGetIds.invoke(im);
@@ -451,7 +465,7 @@ public class Injector {
                         if (!(name.contains("遥控") || low.contains("remote"))) continue;
                         imDisableDevice.invoke(im, id);
                         remoteDisabledIds.add(id);
-                        log("remote suppress OK deviceId=" + id + " name=" + name + " mode=pointer");
+                        log("remote suppress OK deviceId=" + id + " name=" + name + " mode=" + (mode == 1 ? "pointer" : "overlay"));
                     } catch (Throwable t) {
                         log("remote suppress device id=" + id + " err=" + t);
                     }
@@ -461,7 +475,20 @@ public class Injector {
             }
             if (remoteDisabledIds.isEmpty()) {
                 remoteGrabWanted = false;
+                remoteCaptureOwner = 0;
                 log("remote suppress requested but no remote input device disabled");
+            }
+        }
+    }
+
+    static void setOverlayCapture(boolean on) {
+        synchronized (remoteGrabLock) {
+            if (on) {
+                setRemoteCapture(2);
+            } else if (remoteCaptureOwner == 2) {
+                releaseRemoteGrabLocked("overlay_off");
+            } else {
+                log("overlay_capture off ignored owner=" + remoteCaptureOwner + " keepGrab=" + remoteGrabWanted);
             }
         }
     }
@@ -599,6 +626,10 @@ public class Injector {
             boolean pointer = "pointer".equals(p[1]);
             log("input_mode=" + p[1] + " remoteGrab=" + pointer);
             setRemoteGrab(pointer);
+        } else if (cmd.equals("overlay_capture") && p.length >= 2) {
+            boolean on = "on".equals(p[1]);
+            log("overlay_capture=" + p[1] + " ownerBefore=" + remoteCaptureOwner);
+            setOverlayCapture(on);
         } else if (cmd.equals("mm") && p.length >= 3) {
             mouseHover(Float.parseFloat(p[1]), Float.parseFloat(p[2]));
         } else if (cmd.equals("mc") && p.length >= 3) {

@@ -24,6 +24,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -138,11 +139,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 return;
             }
             if (!"com.y700.probe.REMOTE_KEY".equals(action)) return;
-            if (!casting || pointer == null) return;
-            AppInputRouter.Route r = AppInputRouter.active();
-            if (r == null || r.mode != AppInputRouter.MODE_POINTER) return;
+            if (!casting) return;
             int code = intent.getIntExtra("code", -1);
             int value = intent.getIntExtra("value", -1);
+            // 任务浮层/应用库覆盖层优先：此时实体键已被守护捕获，必须交给宿主面板，不能落到下层VD App。
+            if (panel != null && panel.getVisibility() == View.VISIBLE) {
+                handleRawOverlayKey(code, value);
+                return;
+            }
+            if (pointer == null) return;
+            AppInputRouter.Route r = AppInputRouter.active();
+            if (r == null || r.mode != AppInputRouter.MODE_POINTER) return;
             boolean used = pointer.handleRawKey(code, value);
             if (!used) Log.i(PointerController.TAG, "raw key not consumed code=" + code + " value=" + value + " active=" + pointer.active + " suspended=" + pointer.suspended);
         }
@@ -590,6 +597,30 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
     }
 
+    /** 覆盖层（任务/应用抽屉）期间把守护回传的Linux原始键翻译成Android KeyEvent，交给宿主面板状态机。 */
+    void handleRawOverlayKey(int raw, int value) {
+        if (!casting || panel == null || panel.getVisibility() != View.VISIBLE) return;
+        if (value != 0 && value != 1) return;
+        if (raw == 102 || raw == 172) return; // HOME 由 remoteHomeReceiver 全局处理
+        int code;
+        switch (raw) {
+            case 103: code = KeyEvent.KEYCODE_DPAD_UP; break;
+            case 108: code = KeyEvent.KEYCODE_DPAD_DOWN; break;
+            case 105: code = KeyEvent.KEYCODE_DPAD_LEFT; break;
+            case 106: code = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+            case 28: code = KeyEvent.KEYCODE_DPAD_CENTER; break;
+            case 158: code = KeyEvent.KEYCODE_BACK; break;
+            default:
+                Log.i("Y700Nav", "raw overlay key ignored raw=" + raw + " value=" + value);
+                return;
+        }
+        long now = SystemClock.uptimeMillis();
+        KeyEvent ev = new KeyEvent(now, now, value == 1 ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
+                code, 0, 0, -1, 0, 0, InputDevice.SOURCE_DPAD);
+        boolean used = panel.handleRemoteKey(ev);
+        Log.i("Y700Nav", "raw overlay key raw=" + raw + " value=" + value + " -> keycode=" + code + " used=" + used + " owner=" + OWNER_NAMES[remoteOwner]);
+    }
+
     /** 接管第二屏全部 MENU 键：先本地缓冲，短按只给前台 App 自己的菜单，长按只打开运行中。 */
     boolean handleMenuKey(KeyEvent ev) {
         if (ev.getKeyCode() != KeyEvent.KEYCODE_MENU) return false;
@@ -629,6 +660,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (dd != null && dd.desk != null && dd.desk.dialogOpen) dd.desk.cancelRemoveDialogForTasks();
         castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
+        // 不论当前是pointer还是原生App，任务浮层打开期间由守护继续/临时接管实体遥控器，原始键回传宿主面板。
+        Bridge.send("overlay_capture on");
         if (pointer != null) pointer.suspendForOverlay("long MENU tasks");
         chrome.hideRemoteFocus();
         if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
@@ -907,6 +940,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting || d == null || d.desk == null || !d.desk.remoteTileLoaded()) return;
         vdThirdPartyForeground = false;
         leaveAppRoute("desk_ready");
+        Bridge.send("overlay_capture off");
         if (remoteOwner == OWNER_STARTING || remoteOwner == OWNER_RETURNING || remoteOwner == OWNER_APP) {
             enterBaseRemote(d, "desk ready");
         } else if (remoteOwner == OWNER_TILE) {
@@ -1476,6 +1510,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         @Override
         public void onLaunch(AppPanel.AppItem item) {
             panel.setVisibility(View.GONE);
+            // 若从原生App的任务浮层临时接管中直接切到目标任务：先归还临时接管；若目标是pointer路由，下方enterAppRoute会重新取得pointer所有权。
+            Bridge.send("overlay_capture off");
             updatePreviewPaused();
             remoteTileOkHeld = false;
             vdThirdPartyForeground = true;
@@ -1495,12 +1531,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             remoteTileOkHeld = false;
             if (!casting) return;
             if (vdThirdPartyForeground && panel != null && !panel.tasksEmptiedByPanel) {
-                if (pointer != null) pointer.resumeAfterOverlay("tasks closed -> pointer app foreground");
+                if (pointer != null && pointer.active) {
+                    pointer.resumeAfterOverlay("tasks closed -> pointer app foreground");
+                } else {
+                    Bridge.send("overlay_capture off");
+                }
                 chrome.hideRemoteFocus();
                 setRemoteOwner(OWNER_APP, "drawer closed -> vd app still foreground");
                 return;
             }
             // 任务栏里确认关闭了最后的虚拟屏任务：底层已无该App，回底座桌面并清掉旧的前台标记。
+            Bridge.send("overlay_capture off");
             vdThirdPartyForeground = false;
             DeskActivity d = DeskActivity.current;
             if (d != null && d.desk != null && d.desk.remoteTileLoaded()) {

@@ -192,7 +192,7 @@ final class PointerController {
         scrollMode = false; scrollHeld = false; scrollTickerRunning = false; scrollDir = -1; scrollVel = 0f;
         holdDir = -1; okDown = false; okLongFired = false; menuDown = false; menuLongFired = false;
         suspended = true;
-        Bridge.send("input_mode native");
+        // 保持root守护对遥控器的捕获：任务浮层期间原始键仍回传宿主，绝不能释放后让实体键落到下层VD App。
         if (host.mirror != null) host.mirror.clearPointer();
         Log.i(TAG, "POINTER SUSPEND for overlay reason=" + why);
     }
@@ -200,7 +200,7 @@ final class PointerController {
     void resumeAfterOverlay(String why) {
         if (!active || !suspended) return;
         suspended = false;
-        Bridge.send("input_mode pointer");
+        // 守护捕获在浮层期间一直保持，关闭后无需重新disable设备，继续由本控制器消费原始键。
         pointerActivity("resume");
         h.postDelayed(() -> { if (active && !suspended) sendHover("resume"); }, 180);
         Log.i(TAG, "POINTER RESUME after overlay reason=" + why);
