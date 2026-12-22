@@ -24,6 +24,14 @@ final class PointerController {
     static final String TAG = "Y700Pointer";
     static final long OK_LONG_MS = 450L;
     static final long MENU_LONG_MS = 560L;
+    static final int RAW_VOICE_F5 = 63;
+    // 滚动模式：约60Hz高频小步滚轮，按下逐渐加速，松开后短暂惯性滑行；数值已在网易爆米花上实测可平滑累计与反向恢复。
+    static final long SCROLL_TICK_MS = 16L;
+    static final float SCROLL_START = 0.022f;
+    static final float SCROLL_ACC = 0.0032f;
+    static final float SCROLL_MAX = 0.095f;
+    static final float SCROLL_COAST = 0.88f;
+    static final float SCROLL_MIN = 0.004f;
 
     final MainActivity host;
     final Listener listener;
@@ -40,6 +48,10 @@ final class PointerController {
     boolean okDown, okLongFired;
     boolean menuDown, menuLongFired;
     long dragDownTime = 0L;
+    boolean scrollMode, scrollHeld, scrollTickerRunning, voiceDown;
+    int scrollDir = -1;
+    float scrollVel = 0f, scrollSum = 0f;
+    int scrollEvents = 0;
 
     PointerController(MainActivity host, Listener listener) {
         this.host = host;
@@ -60,9 +72,13 @@ final class PointerController {
         holdDir = -1; streak = 0; lastTapDir = -1;
         okDown = false; okLongFired = false;
         menuDown = false; menuLongFired = false;
+        scrollMode = false; scrollHeld = false; scrollTickerRunning = false; voiceDown = false;
+        scrollDir = -1; scrollVel = 0f; scrollSum = 0f; scrollEvents = 0;
         h.removeCallbacks(repeatTask);
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
+        h.removeCallbacks(scrollTick);
+        if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "POINTER ON app=" + label + " screen=" + W + "x" + H + " start=" + x + "," + y + " step=" + step);
         host.toast("指针模式：方向键移动 · OK点击 · 长按OK拖动");
         // App 启动动画期间焦点未稳，稍后补发 hover，确保系统指针显示出来。
@@ -75,12 +91,15 @@ final class PointerController {
         h.removeCallbacks(repeatTask);
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
+        h.removeCallbacks(scrollTick);
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
         }
+        if (scrollMode) Log.i(TAG, "scroll stop reason=pointer_off events=" + scrollEvents + " sum=" + String.format(Locale.US, "%.3f", scrollSum));
         active = false; suspended = false; dragging = false;
         holdDir = -1; okDown = false; okLongFired = false; menuDown = false; menuLongFired = false;
+        scrollMode = false; scrollHeld = false; scrollTickerRunning = false; voiceDown = false; scrollDir = -1; scrollVel = 0f;
         if (host.mirror != null) host.mirror.clearPointer();
         Log.i(TAG, "POINTER OFF reason=" + why);
     }
@@ -91,10 +110,13 @@ final class PointerController {
         h.removeCallbacks(repeatTask);
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
+        h.removeCallbacks(scrollTick);
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
         }
+        if (scrollMode) Log.i(TAG, "scroll stop reason=overlay events=" + scrollEvents + " sum=" + String.format(Locale.US, "%.3f", scrollSum));
+        scrollMode = false; scrollHeld = false; scrollTickerRunning = false; scrollDir = -1; scrollVel = 0f;
         holdDir = -1; okDown = false; okLongFired = false; menuDown = false; menuLongFired = false;
         suspended = true;
         Bridge.send("input_mode native");
@@ -185,7 +207,99 @@ final class PointerController {
         Log.i(TAG, "POINTER CLICK at " + Math.round(x) + "," + Math.round(y));
     }
 
+    void enterScrollMode(String source) {
+        if (!active || suspended || scrollMode) return;
+        if (dragging) endDrag("enter scroll mode");
+        h.removeCallbacks(okLongTask);
+        h.removeCallbacks(repeatTask);
+        okDown = false; okLongFired = false; holdDir = -1; streak = 0;
+        scrollMode = true; scrollHeld = false; scrollTickerRunning = false;
+        scrollDir = -1; scrollVel = 0f; scrollSum = 0f; scrollEvents = 0;
+        if (host.mirror != null) host.mirror.setPointerStyle(1);
+        Log.i(TAG, "SCROLL MODE ON source=" + source + " at=" + Math.round(x) + "," + Math.round(y));
+        host.toast("滚动模式：按住上下键平滑滚动 · 返回/语音键退出");
+    }
+
+    void exitScrollMode(String source) {
+        if (!scrollMode) return;
+        stopScroll("exit_" + source);
+        scrollMode = false; scrollHeld = false;
+        if (host.mirror != null) host.mirror.setPointerStyle(0);
+        Log.i(TAG, "SCROLL MODE OFF source=" + source);
+        host.toast("已退出滚动模式");
+    }
+
+    void toggleScrollMode(String source) {
+        if (scrollMode) exitScrollMode(source);
+        else enterScrollMode(source);
+    }
+
+    void stopScroll(String why) {
+        boolean was = scrollTickerRunning || scrollDir >= 0;
+        h.removeCallbacks(scrollTick);
+        scrollTickerRunning = false; scrollHeld = false; scrollDir = -1; scrollVel = 0f;
+        if (was) Log.i(TAG, "scroll stop reason=" + why + " events=" + scrollEvents + " sum=" + String.format(Locale.US, "%.3f", scrollSum));
+    }
+
+    void startScrollHold(int dir, String why) {
+        if (!scrollMode || !active || suspended) return;
+        boolean restart = !scrollHeld || scrollDir != dir;
+        scrollDir = dir;
+        if (restart) {
+            scrollVel = SCROLL_START;
+            scrollSum = 0f;
+            scrollEvents = 0;
+        }
+        scrollHeld = true;
+        Log.i(TAG, "scroll hold start dir=" + (dir == 103 ? "UP" : "DOWN") + " why=" + why + " at=" + Math.round(x) + "," + Math.round(y));
+        if (!scrollTickerRunning) {
+            scrollTickerRunning = true;
+            h.removeCallbacks(scrollTick);
+            h.postDelayed(scrollTick, 0L);
+        }
+    }
+
+    void releaseScrollHold(int dir) {
+        if (!scrollMode || !scrollHeld || scrollDir != dir) return;
+        scrollHeld = false;
+        Log.i(TAG, "scroll release -> inertia dir=" + (dir == 103 ? "UP" : "DOWN") + " v=" + String.format(Locale.US, "%.4f", scrollVel));
+    }
+
+    final Runnable scrollTick = new Runnable() {
+        @Override public void run() {
+            if (!active || suspended || !scrollMode || scrollDir < 0) {
+                scrollTickerRunning = false;
+                return;
+            }
+            if (scrollHeld) {
+                scrollVel = Math.min(SCROLL_MAX, scrollVel + SCROLL_ACC);
+            } else {
+                scrollVel *= SCROLL_COAST;
+                if (scrollVel < SCROLL_MIN) {
+                    stopScroll("inertia_end");
+                    return;
+                }
+            }
+            // Up(raw103)显示上方内容→滚轮正方向；Down(raw108)往下浏览→滚轮负方向。x/y为当前指针位置。
+            float v = scrollDir == 103 ? scrollVel : -scrollVel;
+            Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f 0", x, y, v));
+            scrollEvents++;
+            scrollSum += scrollVel;
+            if (scrollEvents == 1) {
+                Log.i(TAG, "scroll tick first v=" + String.format(Locale.US, "%.4f", v) + " at=" + Math.round(x) + "," + Math.round(y) + " interval=" + SCROLL_TICK_MS + "ms");
+            }
+            h.postDelayed(this, SCROLL_TICK_MS);
+        }
+    };
+
     boolean handleDir(int code, int value) {
+        if (scrollMode) {
+            if (code == 103 || code == 108) {
+                if (value == 1) startScrollHold(code, "dpad");
+                else if (value == 0) releaseScrollHold(code);
+            }
+            return true;
+        }
         if (value == 1) {
             long now = SystemClock.uptimeMillis();
             if (code == lastTapDir && now - lastTapAt < 220L) streak++;
@@ -211,6 +325,11 @@ final class PointerController {
     }
 
     boolean handleOk(int value) {
+        if (scrollMode) {
+            // 滚动模式只做滚动；OK 不点击/不进入拖动，避免滚动时误触。
+            okDown = false;
+            return true;
+        }
         if (value == 1) {
             if (dragging) {
                 // 再按一次 OK：放下拖动；这次按下不再触发普通点击。
@@ -271,11 +390,23 @@ final class PointerController {
     boolean handleRawKey(int code, int value) {
         if (!active || suspended) return false;
         if (code == 102 || code == 172) return true; // HOME/HOMEPAGE 由 remoteHomeReceiver 全局处理
+        if (code == RAW_VOICE_F5) {
+            if (value == 1) {
+                if (!voiceDown) {
+                    voiceDown = true;
+                    toggleScrollMode("voice_key_F5");
+                }
+            } else if (value == 0) {
+                voiceDown = false;
+            }
+            return true;
+        }
         if (code == 103 || code == 108 || code == 105 || code == 106) return handleDir(code, value);
         if (code == 28) return handleOk(value);
         if (code == 158) {
             if (value == 1) {
-                if (dragging) endDrag("Back cancel drag");
+                if (scrollMode) exitScrollMode("Back");
+                else if (dragging) endDrag("Back cancel drag");
                 else Bridge.send("key 4 0");
             }
             return true;

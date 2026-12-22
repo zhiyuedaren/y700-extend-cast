@@ -887,13 +887,21 @@ public class Injector {
         d.recycle();
     }
 
+    static volatile long scrollLogAt = 0L;
+    static volatile int scrollLogCount = 0;
+
     static void mouseScroll(float x, float y, float v, float hscroll) {
         if (displayId <= 0) return;
         long now = SystemClock.uptimeMillis();
         MotionEvent ev = mouseEvent(now, now, MotionEvent.ACTION_SCROLL, 0, x, y, v, hscroll);
         try {
             boolean r = inj(ev);
-            log("mouse scroll v=" + v + " h=" + hscroll + " r=" + r);
+            scrollLogCount++;
+            if (!r || now - scrollLogAt >= 1000L) {
+                log("mouse scroll v=" + v + " h=" + hscroll + " r=" + r + " events=" + scrollLogCount + "/s");
+                scrollLogAt = now;
+                scrollLogCount = 0;
+            }
         } catch (Throwable t) {
             log("ms err " + t);
         }

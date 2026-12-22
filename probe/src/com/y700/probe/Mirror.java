@@ -57,6 +57,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     int curProg, curPos, curColor;
     FloatBuffer curBuf;
     volatile boolean pointerVisible;
+    volatile int pointerStyle = 0; // 0=普通指针白芯；1=滚动模式青玉芯
     volatile float pointerX, pointerY;
     FloatBuffer quad;
     final float[] mtx = new float[16];
@@ -98,9 +99,15 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
+    public void setPointerStyle(int style) {
+        pointerStyle = style;
+        if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
+    }
+
     public void clearPointer() {
         if (!pointerVisible) return;
         pointerVisible = false;
+        pointerStyle = 0;
         if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
@@ -486,7 +493,11 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         float py = vy + pointerY / H * vh;
         // 外黑描边三角形 + 内白箭头，保证亮/暗/视频画面上都清晰可见。
         drawPointerTriangle(w, h, px, py, scale, new float[]{-1f, -1f, -1f, 23f, 19f, 18f}, 0.02f, 0.02f, 0.025f, 1f);
-        drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.97f, 0.98f, 0.98f, 1f);
+        if (pointerStyle == 1) {
+            drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.29f, 0.87f, 0.66f, 1f);
+        } else {
+            drawPointerTriangle(w, h, px, py, scale, new float[]{1.7f, 3.0f, 1.7f, 18.2f, 14.8f, 15.6f}, 0.97f, 0.98f, 0.98f, 1f);
+        }
     }
 
     void drawPointerTriangle(int w, int h, float px, float py, float scale, float[] o, float r, float g, float b, float a) {

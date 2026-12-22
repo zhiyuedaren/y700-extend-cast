@@ -72,6 +72,15 @@ public final class Bridge {
 
     public static void send(String line) {
         Log.i(TAG, ">> " + (line.length() > 80 ? line.substring(0, 80) + "..." : line));
+        sendInternal(line);
+    }
+
+    /** 高频连续滚轮等不逐条打 Log 的发送，协议与 send 完全相同。 */
+    public static void sendQuiet(String line) {
+        sendInternal(line);
+    }
+
+    private static void sendInternal(String line) {
         synchronized (LOCK) {
             if (out != null) {
                 try {
