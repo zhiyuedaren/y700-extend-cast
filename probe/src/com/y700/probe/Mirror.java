@@ -104,6 +104,13 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
+    /** 空闲隐藏/重新显示：保留位置与样式，只切换GL光标绘制，不向App注入额外输入。 */
+    public void setPointerVisible(boolean visible) {
+        if (pointerVisible == visible) return;
+        pointerVisible = visible;
+        if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
+    }
+
     public void clearPointer() {
         if (!pointerVisible) return;
         pointerVisible = false;
@@ -493,7 +500,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     void drawPointer(int w, int h, int vx, int vy, int vw, int vh) {
         if (!pointerVisible || curProg == 0) return;
-        float scale = Math.max(0.95f, w / 1600f);
+        float scale = Math.max(1.2f, w / 1280f);
         float px = vx + pointerX / W * vw;
         float py = vy + pointerY / H * vh;
         drawPointerFan(w, h, px, py, scale, POINTER_OUTLINE, 0.035f, 0.005f, 0.045f, 1f);

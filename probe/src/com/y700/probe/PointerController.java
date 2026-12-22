@@ -36,6 +36,7 @@ final class PointerController {
     static final long POINTER_TICK_MS = 16L;
     static final float POINTER_FOLLOW = 0.48f;
     // 横向电影栏用合成触摸：原生ViewPager会对横向滚轮响应并切Tab；触摸拖动只由指针所在横向RecyclerView消费。
+    static final long POINTER_HIDE_MS = 5000L;
     static final long HZ_TICK_MS = 16L;
     static final float HZ_START_SPEED = 650f;   // px/s
     static final float HZ_ACC = 2800f;          // px/s^2
@@ -67,6 +68,8 @@ final class PointerController {
     int scrollDir = -1;
     float scrollVel = 0f, scrollSum = 0f;
     int scrollEvents = 0;
+    boolean pointerShown;
+    long lastPointerActivity = 0L, pointerHiddenAt = 0L;
     boolean hzActive, hzHeld, hzRestartPending, hzTickerRunning;
     int hzDir = -1, hzMoves = 0, hzCycles = 0;
     long hzDownTime = 0L;
@@ -102,13 +105,46 @@ final class PointerController {
         h.removeCallbacks(scrollTick);
         h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
+        h.removeCallbacks(pointerHideTask);
+        pointerShown = false; lastPointerActivity = 0L; pointerHiddenAt = 0L;
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "POINTER ON app=" + label + " screen=" + W + "x" + H + " start=" + x + "," + y + " step=" + step);
         host.toast("指针模式：方向键移动 · OK点击 · 长按OK拖动");
-        // App 启动动画期间焦点未稳，稍后补发 hover，确保系统指针显示出来。
+        pointerActivity("activate");
+        // App 启动动画期间焦点未稳，稍后补发 hover；这些补发不延长5秒空闲计时。
         h.postDelayed(() -> { if (active && !suspended) sendHover("activate"); }, 450);
         h.postDelayed(() -> { if (active && !suspended) sendHover("activate2"); }, 1100);
     }
+
+    /** 任一次指针操作重置5秒空闲隐藏计时；隐藏后首次操作立即在原位重新显示。 */
+    void pointerActivity(String why) {
+        if (!active || suspended) return;
+        long now = SystemClock.uptimeMillis();
+        lastPointerActivity = now;
+        if (!pointerShown) {
+            long hiddenFor = pointerHiddenAt > 0L ? now - pointerHiddenAt : -1L;
+            pointerShown = true;
+            if (host.mirror != null) {
+                host.mirror.setPointerStyle(scrollMode ? 1 : 0);
+                host.mirror.setPointerVisible(true);
+            }
+            Log.i(TAG, "pointer SHOW reason=" + why + (hiddenFor >= 0L ? " after_hidden_ms=" + hiddenFor : "") + " at=" + Math.round(x) + "," + Math.round(y));
+        }
+        h.removeCallbacks(pointerHideTask);
+        h.postDelayed(pointerHideTask, POINTER_HIDE_MS);
+    }
+
+    final Runnable pointerHideTask = new Runnable() {
+        @Override public void run() {
+            if (!active || suspended || !pointerShown) return;
+            long now = SystemClock.uptimeMillis();
+            pointerShown = false;
+            pointerHiddenAt = now;
+            if (host.mirror != null) host.mirror.setPointerVisible(false);
+            Log.i(TAG, "pointer HIDE idle_ms=" + (now - lastPointerActivity) + " timeout_ms=" + POINTER_HIDE_MS
+                    + " at=" + Math.round(x) + "," + Math.round(y));
+        }
+    };
 
     void deactivate(String why) {
         if (!active) return;
@@ -118,6 +154,8 @@ final class PointerController {
         h.removeCallbacks(scrollTick);
         h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
+        h.removeCallbacks(pointerHideTask);
+        pointerShown = false; pointerHiddenAt = 0L;
         moveAnimRunning = false;
         abortHorizontal("pointer_off");
         if (dragging) {
@@ -141,6 +179,8 @@ final class PointerController {
         h.removeCallbacks(scrollTick);
         h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
+        h.removeCallbacks(pointerHideTask);
+        pointerShown = false; pointerHiddenAt = 0L;
         moveAnimRunning = false;
         targetX = x; targetY = y;
         abortHorizontal("overlay");
@@ -161,6 +201,7 @@ final class PointerController {
         if (!active || !suspended) return;
         suspended = false;
         Bridge.send("input_mode pointer");
+        pointerActivity("resume");
         h.postDelayed(() -> { if (active && !suspended) sendHover("resume"); }, 180);
         Log.i(TAG, "POINTER RESUME after overlay reason=" + why);
     }
@@ -183,6 +224,7 @@ final class PointerController {
         else if (code == 106) dx = 1f;   // KEY_RIGHT
         else return;
         float dist = step * factor;
+        pointerActivity("move_" + why);
         targetX = Math.max(0f, Math.min(W - 1f, targetX + dx * dist));
         targetY = Math.max(0f, Math.min(H - 1f, targetY + dy * dist));
         Log.i(TAG, "pointer target code=" + code + " factor=" + String.format(Locale.US, "%.2f", factor)
@@ -197,6 +239,7 @@ final class PointerController {
     }
 
     void emitPointer(boolean touchMove) {
+        pointerActivity("pointer_emit");
         Bridge.sendQuiet(String.format(Locale.US, "mm %.1f %.1f", x, y));
         if (host.mirror != null) host.mirror.setPointer(x, y);
         if (touchMove && dragging) sendTouch(android.view.MotionEvent.ACTION_MOVE, dragDownTime, SystemClock.uptimeMillis());
@@ -266,6 +309,7 @@ final class PointerController {
 
     void beginDrag() {
         if (dragging) return;
+        pointerActivity("begin_drag");
         settlePointer("begin_drag");
         dragging = true;
         dragDownTime = SystemClock.uptimeMillis();
@@ -276,6 +320,7 @@ final class PointerController {
 
     void endDrag(String why) {
         if (!dragging) return;
+        pointerActivity("end_drag");
         sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
         dragging = false;
         Log.i(TAG, "POINTER DRAG END at " + Math.round(x) + "," + Math.round(y) + " reason=" + why);
@@ -283,6 +328,7 @@ final class PointerController {
     }
 
     void click() {
+        pointerActivity("click");
         settlePointer("click");
         Bridge.send(String.format(Locale.US, "mc %.1f %.1f", x, y));
         Log.i(TAG, "POINTER CLICK at " + Math.round(x) + "," + Math.round(y));
@@ -297,6 +343,7 @@ final class PointerController {
         okDown = false; okLongFired = false; holdDir = -1; streak = 0;
         scrollMode = true; scrollHeld = false; scrollTickerRunning = false;
         scrollDir = -1; scrollVel = 0f; scrollSum = 0f; scrollEvents = 0;
+        pointerActivity("enter_scroll");
         if (host.mirror != null) host.mirror.setPointerStyle(1);
         Log.i(TAG, "SCROLL MODE ON source=" + source + " at=" + Math.round(x) + "," + Math.round(y));
         host.toast("滚动模式：按住四向键平滑滚动 · 返回/语音键退出");
@@ -306,6 +353,7 @@ final class PointerController {
         if (!scrollMode) return;
         stopScroll("exit_" + source);
         scrollMode = false; scrollHeld = false;
+        pointerActivity("exit_scroll");
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "SCROLL MODE OFF source=" + source);
         host.toast("已退出滚动模式");
@@ -321,6 +369,7 @@ final class PointerController {
     }
 
     void hzBeginGesture(boolean restart, String why) {
+        pointerActivity("hscroll_down");
         long now = SystemClock.uptimeMillis();
         hzY = y;
         hzX = hzDir == 106 ? W * HZ_ANCHOR_HIGH : W * HZ_ANCHOR_LOW;
@@ -344,6 +393,7 @@ final class PointerController {
 
     void releaseHorizontalHold(int dir) {
         if (hzDir != dir || !hzHeld) return;
+        pointerActivity("hscroll_release");
         hzHeld = false;
         h.removeCallbacks(hzTick);
         hzTickerRunning = false;
@@ -393,6 +443,7 @@ final class PointerController {
                 return;
             }
             long now = SystemClock.uptimeMillis();
+            pointerActivity("hscroll_move");
             float dt = HZ_TICK_MS / 1000f;
             if (hzHeld) hzSpeed = Math.min(HZ_MAX_SPEED, hzSpeed + HZ_ACC * dt);
             float delta = hzSpeed * dt;
@@ -491,6 +542,7 @@ final class PointerController {
             // 竖向仍用原生滚轮：AXIS_VSCROLL负值向下/后续内容，正值返回上方。
             // 横向不走h轴滚轮：那会让网易爆米花外层ViewPager/Tab和内部电影行同时滚动；横摇由hzTick合成触摸只拖指针所在电影行。
             float v = scrollDir == 103 ? scrollVel : -scrollVel;
+            pointerActivity("wheel_scroll");
             Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f 0", x, y, v));
             scrollEvents++;
             scrollSum += scrollVel;
@@ -599,6 +651,7 @@ final class PointerController {
     /** 守护在 pointer 模式独占抓取时回传的 Linux evdev key code/value；返回 true 表示已消费。 */
     boolean handleRawKey(int code, int value) {
         if (!active || suspended) return false;
+        if (value == 1 && code != 102 && code != 172) pointerActivity("raw_key_" + code);
         if (code == 102 || code == 172) return true; // HOME/HOMEPAGE 由 remoteHomeReceiver 全局处理
         if (code == RAW_VOICE_F5) {
             if (value == 1) {
