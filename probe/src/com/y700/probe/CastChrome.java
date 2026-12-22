@@ -8,6 +8,8 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.TextPaint;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -54,6 +56,13 @@ public class CastChrome extends View {
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
     boolean downChrome = false;
+    // 第二屏底座底栏遥控焦点：只遍历可操作按钮，跳过恒亮 noop 的“直接触控”和遥测区。
+    static final int[] REMOTE_ORDER = {0, 1, 2, 3, 7, 8, 6}; // 返回/主页/多任务/应用/翻转/息屏/断开
+    static final String[] REMOTE_NAMES = {"back", "home", "recents", "apps", "rotate_ui", "sleep", "disconnect"};
+    static final String RTAG = "Y700Chrome";
+    boolean remoteFocusVisible = false;
+    int remoteFocus = 3; // 默认锚点：应用
+    boolean remoteOkHeld = false;
 
     final RectF rDeck = new RectF(0, DECK_TOP, DW, DH);
     final RectF rDisc = new RectF();
@@ -170,6 +179,117 @@ public class CastChrome extends View {
 
         drawButtons(c);
         drawMetrics(c);
+        if (remoteFocusVisible) drawRemoteFocus(c);
+    }
+
+    private RectF rectOfHandler(int h) {
+        if (h >= 0 && h < 4) return rNav[h];
+        if (h == 7) return rRotate;
+        if (h == 8) return rSleep;
+        if (h == 6) return rDisc;
+        return null;
+    }
+
+    /** 与首屏一致：白色外环=遥控焦点；按下 OK 短暂加亮；青玉底/边仍表示当前状态。 */
+    private void drawRemoteFocus(Canvas c) {
+        RectF r = rectOfHandler(remoteFocus);
+        if (r == null || r.isEmpty()) return;
+        float e = remoteOkHeld ? 3f : 5f;
+        int accent = remoteFocus == 6 ? 0xFFFF7A76 : JADE;
+        Paint glow = U.stroke((remoteOkHeld ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), remoteOkHeld ? 10f : 8f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 20f + e, glow);
+        if (remoteOkHeld) {
+            U.rr(c, r.left, r.top, r.width(), r.height(), 20f, U.fill(remoteFocus == 6 ? 0x55FF7A76 : 0x40FFFFFF));
+        }
+        Paint ring = U.stroke(remoteOkHeld ? 0xFFFFFFFF : 0xFFEAFFF6, remoteOkHeld ? 3.5f : 3f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 20f + e, ring);
+    }
+
+    public void showRemoteFocus(int h) {
+        if (rectOfHandler(h) == null) h = 3;
+        boolean ch = !remoteFocusVisible || remoteFocus != h || remoteOkHeld;
+        remoteFocusVisible = true;
+        remoteFocus = h;
+        remoteOkHeld = false;
+        if (ch) invalidate();
+        Log.i(RTAG, "remote focus ON -> " + REMOTE_NAMES[orderPos(h)]);
+    }
+
+    public void hideRemoteFocus() {
+        if (!remoteFocusVisible && !remoteOkHeld) return;
+        remoteFocusVisible = false;
+        remoteOkHeld = false;
+        invalidate();
+        Log.i(RTAG, "remote focus OFF");
+    }
+
+    public boolean hasRemoteFocus() {
+        return remoteFocusVisible;
+    }
+
+    public int remoteFocusHandler() {
+        return remoteFocus;
+    }
+
+    int orderPos(int h) {
+        for (int i = 0; i < REMOTE_ORDER.length; i++) if (REMOTE_ORDER[i] == h) return i;
+        return 3;
+    }
+
+    /** 第二屏底栏：只处理 ←/→/OK；↑/↓ 和跨屏归属由 MainActivity 统一调度。 */
+    public boolean handleRemoteKey(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+        if (ok) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && !remoteOkHeld) {
+                    if (!remoteFocusVisible) { remoteFocusVisible = true; }
+                    remoteOkHeld = true;
+                    invalidate();
+                    Log.i(RTAG, "OK down -> " + REMOTE_NAMES[orderPos(remoteFocus)]);
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                if (remoteOkHeld) {
+                    remoteOkHeld = false;
+                    int h = remoteFocus;
+                    invalidate();
+                    Log.i(RTAG, "OK activate -> " + REMOTE_NAMES[orderPos(h)]);
+                    fire(h);
+                }
+                return true;
+            }
+            return true;
+        }
+        if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_RIGHT) return false;
+        int dir = code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (remoteOkHeld) return true;
+            if (!remoteFocusVisible) {
+                remoteFocusVisible = true;
+                invalidate();
+                Log.i(RTAG, "remote focus ON -> " + REMOTE_NAMES[orderPos(remoteFocus)]);
+            }
+            int p = orderPos(remoteFocus);
+            int np = Math.max(0, Math.min(REMOTE_ORDER.length - 1, p + dir));
+            int nh = REMOTE_ORDER[np];
+            if (nh != remoteFocus) {
+                remoteFocus = nh;
+                invalidate();
+                Log.i(RTAG, "move dir=" + dir + " -> " + REMOTE_NAMES[np]);
+            }
+            return true;
+        }
+        return action == KeyEvent.ACTION_UP;
+    }
+
+    public void onChromeFingerDown(int h) {
+        remoteFocusVisible = false;
+        remoteOkHeld = false;
+        if (rectOfHandler(h) != null) remoteFocus = h;
+        invalidate();
     }
 
     void drawButtons(Canvas c) {
@@ -385,6 +505,7 @@ public class CastChrome extends View {
             }
             int h = hit(x, y);
             pressed = h;
+            if (getContext() instanceof MainActivity) ((MainActivity) getContext()).onChromeFingerDown(h);
             if (h >= 0) invalidate();
             return true;
         }

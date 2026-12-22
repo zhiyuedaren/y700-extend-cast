@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -30,11 +31,13 @@ import java.util.Locale;
  * v0.6：首页只展示固定快捷方式；长按不再直接移除，而是弹出二次确认；可撤销；右上角「整理首页」提供显式管理入口。
  */
 public class DeskActivity extends Activity implements DeskPins.Listener {
+    static volatile DeskActivity current;
     DeskView desk;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        current = this;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
@@ -55,12 +58,42 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         runOnUiThread(() -> { if (desk != null) desk.loadApps(); });
     }
 
-    @Override protected void onResume() { super.onResume(); VdGuard.check(this); }
+    @Override protected void onResume() {
+        super.onResume();
+        VdGuard.check(this);
+        notifyDeskReady();
+    }
+
+    void notifyDeskReady() {
+        MainActivity m = MainActivity.current;
+        if (m != null && desk != null && desk.loaded) m.onDeskReady(this);
+    }
+
+    void notifyTileLaunched(Tile t) {
+        MainActivity m = MainActivity.current;
+        if (m != null) m.onDeskTileLaunched(this, t);
+    }
+
+    void notifyDeskFingerDown(int tileIndex) {
+        MainActivity m = MainActivity.current;
+        if (m != null) m.onDeskFingerDown(this, tileIndex);
+    }
 
     @Override protected void onDestroy() {
         DeskPins.removeListener(this);
         VdGuard.detach(this);
+        if (current == this) current = null;
         super.onDestroy();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        MainActivity m = MainActivity.current;
+        if (m != null) {
+            // APP 前台的按键若由宿主转发，会再注入 VD 给第三方 App；此时桌面绝不能再次转发形成回环。
+            if (m.remoteOwner == MainActivity.OWNER_APP) return true;
+            if (m.handleSecondScreenKey(event)) return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override public void onBackPressed() {
@@ -104,6 +137,11 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         boolean moved, longPressed, downUndo;
         Tile pressed;
         static final float SLOP = 22f;
+        // 第二屏遥控焦点：固定图标单行环形遍历，自动横向滚动跟随。触摸时隐藏白环。
+        static final String RTAG = "Y700DeskNav";
+        boolean remoteVisible = false;
+        boolean remotePressed = false;
+        int remoteTile = 0;
 
         final int[] cA = {0xFF3B2230, 0xFF16304D, 0xFF3B2D19, 0xFF173528, 0xFF2A2345, 0xFF3A2630};
         final int[] cB = {0xFF21171F, 0xFF122236, 0xFF242018, 0xFF12261F, 0xFF1C1930, 0xFF21171D};
@@ -125,10 +163,99 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 }
                 h.post(() -> {
                     tiles.clear(); tiles.addAll(out); loaded = true;
+                    if (remoteTile >= tiles.size()) remoteTile = Math.max(0, tiles.size() - 1);
+                    if (remoteVisible) scrollToRemoteTile();
                     android.util.Log.i("Y700Desk", "tiles=" + tiles.size());
                     invalidate();
+                    if (ctx instanceof DeskActivity) ((DeskActivity) ctx).notifyDeskReady();
                 });
             }, "desk-apps").start();
+        }
+
+        int remoteTileCount() { return loaded ? tiles.size() : 0; }
+        boolean remoteTileLoaded() { return loaded; }
+
+        void scrollToRemoteTile() {
+            int n = tiles.size();
+            if (n <= 0) return;
+            remoteTile = Math.max(0, Math.min(n - 1, remoteTile));
+            float total = n * 176f + Math.max(0, n - 1) * 26f;
+            float max = Math.max(0, total - 1224f);
+            if (max <= 0f) { scrollX = 0f; return; }
+            float unscrolledCenter = 28f + remoteTile * 202f + 88f;
+            scrollX = Math.max(0f, Math.min(max, unscrolledCenter - 640f));
+        }
+
+        void remoteSetFocus(int index, boolean visible) {
+            int n = tiles.size();
+            if (n <= 0) { remoteVisible = false; remotePressed = false; invalidate(); return; }
+            remoteTile = Math.max(0, Math.min(n - 1, index));
+            remoteVisible = visible;
+            remotePressed = false;
+            scrollToRemoteTile();
+            invalidate();
+            if (visible) android.util.Log.i(RTAG, "focus tile=" + remoteTile + "/" + n + " scrollX=" + scrollX);
+        }
+
+        void remoteMove(int delta) {
+            int n = tiles.size();
+            if (n <= 0) return;
+            // 环形单行：末个右移回首，首个左移回末；12个可一直按左右循环推进。
+            remoteTile = (remoteTile + delta % n + n) % n;
+            remoteVisible = true;
+            remotePressed = false;
+            scrollToRemoteTile();
+            invalidate();
+            android.util.Log.i(RTAG, "move dir=" + delta + " focus tile=" + remoteTile + "/" + n + " scrollX=" + scrollX);
+        }
+
+        void remoteSetPressed(boolean down) {
+            remotePressed = down;
+            if (down) remoteVisible = true;
+            invalidate();
+        }
+
+        void remoteHide() {
+            if (!remoteVisible && !remotePressed) return;
+            remoteVisible = false;
+            remotePressed = false;
+            invalidate();
+            android.util.Log.i(RTAG, "remote focus OFF");
+        }
+
+        boolean remoteReveal() {
+            if (tiles.isEmpty()) return false;
+            remoteVisible = true;
+            remotePressed = false;
+            scrollToRemoteTile();
+            invalidate();
+            android.util.Log.i(RTAG, "remote focus ON tile=" + remoteTile + "/" + tiles.size());
+            return true;
+        }
+
+        boolean remoteLaunchFocused() {
+            int n = tiles.size();
+            if (n <= 0 || remoteTile < 0 || remoteTile >= n) return false;
+            Tile t = tiles.get(remoteTile);
+            remotePressed = false;
+            Recents.add(ctx, t.pkg, t.cls, t.label);
+            Bridge.send("am -n " + t.pkg + "/" + t.cls);
+            android.util.Log.i(RTAG, "launch tile=" + remoteTile + " " + t.pkg + "/" + t.cls);
+            invalidate();
+            if (ctx instanceof DeskActivity) ((DeskActivity) ctx).notifyTileLaunched(t);
+            return true;
+        }
+
+        private void drawRemoteTileFocus(Canvas c) {
+            if (!remoteVisible || editMode || dialogOpen || remoteTile < 0 || remoteTile >= tiles.size()) return;
+            Tile t = tiles.get(remoteTile);
+            RectF r = t.rect;
+            float e = remotePressed ? 3f : 6f;
+            Paint glow = U.stroke(remotePressed ? 0x994ADEA8 : 0x554ADEA8, remotePressed ? 10f : 8f);
+            U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 30f + e, glow);
+            if (remotePressed) U.rr(c, r.left, r.top, r.width(), r.height(), 30f, U.fill(0x40FFFFFF));
+            Paint ring = U.stroke(remotePressed ? 0xFFFFFFFF : 0xFFEAFFF6, remotePressed ? 3.5f : 3f);
+            U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 30f + e, ring);
         }
 
         void fit() {
@@ -241,6 +368,7 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                     U.iconClose(c, bx + 13.5f, by + 13.5f, 14, 0xFFFFB0AA);
                 }
             }
+            drawRemoteTileFocus(c);
             if (maxScrollX > 1) {
                 float trackW = 200, tx = 640 - trackW / 2, ty = top + th + 16;
                 U.rr(c, tx, ty, trackW, 5, 2.5f, U.fill(0x24FFFFFF));
@@ -385,6 +513,10 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             if (act == MotionEvent.ACTION_DOWN) {
                 moved = false; longPressed = false; downUndo = false; dialogBtnDown = 0;
                 downX = x; downY = y; downT = ev.getEventTime(); downScroll = scrollX; pressed = null;
+                if (remoteVisible || remotePressed) {
+                    remoteVisible = false; remotePressed = false; invalidate();
+                    android.util.Log.i(RTAG, "input mode=touch remote ring OFF");
+                }
                 if (dialogOpen) {
                     if (rDialogCancel.contains(x, y)) dialogBtnDown = 1;
                     else if (rDialogConfirm.contains(x, y)) dialogBtnDown = 2;
@@ -395,6 +527,9 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 }
                 if (rManage.contains(x, y)) { pressed = null; return true; }
                 for (Tile t : tiles) if (t.rect.contains(x, y)) { pressed = t; break; }
+                if (pressed != null) remoteTile = tiles.indexOf(pressed);
+                if (!editMode && !dialogOpen && ctx instanceof DeskActivity)
+                    ((DeskActivity) ctx).notifyDeskFingerDown(pressed == null ? -1 : remoteTile);
                 h.removeCallbacks(longPressTask);
                 if (pressed != null) h.postDelayed(longPressTask, 560);
                 return true;
@@ -442,6 +577,7 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                         Recents.add(ctx, t.pkg, t.cls, t.label);
                         Bridge.send("am -n " + t.pkg + "/" + t.cls);
                         invalidate();
+                        if (ctx instanceof DeskActivity) ((DeskActivity) ctx).notifyTileLaunched(t);
                     }
                 }
                 return true;

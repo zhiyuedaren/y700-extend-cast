@@ -47,6 +47,14 @@ import java.util.Locale;
 public class MainActivity extends Activity implements Mirror.Listener, DisplayManager.DisplayListener {
     static final String TAG = "Y700Probe";
     static final String PREFS = "y700";
+    static volatile MainActivity current;
+    // 第二屏底座遥控归属：启动中 / VD桌面图标 / 宿主底栏 / 第三方App前台
+    static final int OWNER_NONE = 0, OWNER_STARTING = 1, OWNER_TILE = 2, OWNER_CHROME = 3, OWNER_APP = 4, OWNER_RETURNING = 5;
+    static final String[] OWNER_NAMES = {"none", "starting", "tile", "chrome", "app", "returning"};
+    int remoteOwner = OWNER_NONE;
+    boolean remoteTileOkHeld = false;
+    boolean vdThirdPartyForeground = false; // 独立于 remoteOwner：触摸宿主底栏会改 owner，但前台仍是 TV App，Home 必须先回桌面
+    int panelReturnHandler = 3;
 
     Handler h = new Handler(Looper.getMainLooper());
     DisplayManager dm;
@@ -211,6 +219,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        current = this;
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 getWindow().setDecorFitsSystemWindows(false);
@@ -384,11 +393,199 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // 首屏遥控器/手柄数字键：只接管四向与确认；Home/Menu/音量/电源等保持系统语义。
+        // 首屏遥控器/手柄数字键：只接管四向与确认/Back；Home/Menu/音量/电源等保持系统语义。
         if (!casting && home != null && home.getVisibility() == View.VISIBLE && home.handleRemoteKey(event)) {
             return true;
         }
+        if (casting && handleSecondScreenKey(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    // ---------------- 第二屏：底座桌面 / 宿主底栏 / App 前台 遥控归属 ----------------
+    void setRemoteOwner(int owner, String why) {
+        if (remoteOwner == owner) return;
+        remoteOwner = owner;
+        Log.i("Y700Nav", "owner " + OWNER_NAMES[owner] + " (" + why + ")");
+    }
+
+    /** 由 MainActivity.dispatchKeyEvent 或 VD 的 DeskActivity.dispatchKeyEvent 调用，保证无论系统焦点在哪个屏都按同一归属处理。 */
+    boolean handleSecondScreenKey(KeyEvent ev) {
+        if (!casting) return false;
+        int code = ev.getKeyCode(), action = ev.getAction();
+        boolean ok = HomeView.isOkKey(code);
+        boolean nav = ok || HomeView.directionOf(code) >= 0 || code == KeyEvent.KEYCODE_BACK;
+        // 抽屉/最近任务浮层：内部遥控导航后续再做；此处只允许 Back 关闭，其他导航键吞掉防止穿透底层。
+        if (panel != null && panel.getVisibility() == View.VISIBLE) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                    panel.setVisibility(View.GONE);
+                    updatePreviewPaused();
+                    setRemoteOwner(OWNER_CHROME, "panel closed by back");
+                    chrome.showRemoteFocus(panelReturnHandler);
+                }
+                return true;
+            }
+            return nav;
+        }
+        // 挂机黑屏中：任意遥控导航/确认键先唤醒平板并消费，不盲操作隐藏界面。
+        if (softScreenOff) {
+            if (nav) {
+                if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) wakeFromSoftScreenOff();
+                return true;
+            }
+            return false;
+        }
+        if (remoteOwner == OWNER_APP) return forwardKeyToVd(ev);
+        if (remoteOwner == OWNER_TILE) return handleTileRemoteKey(ev);
+        if (remoteOwner == OWNER_CHROME) return handleChromeRemoteKey(ev);
+        // NONE / STARTING / RETURNING：启动或回桌面过渡，吞掉导航/确认，避免误触第三方或重复启动。
+        return nav;
+    }
+
+    boolean handleTileRemoteKey(KeyEvent ev) {
+        DeskActivity d = DeskActivity.current;
+        if (d == null || d.desk == null || !d.desk.remoteTileLoaded()) return true;
+        int code = ev.getKeyCode(), action = ev.getAction();
+        int dir = HomeView.directionOf(code);
+        if (dir >= 0) {
+            if (action == KeyEvent.ACTION_DOWN && !remoteTileOkHeld) {
+                if (dir == HomeView.DIR_LEFT) d.desk.remoteMove(-1);
+                else if (dir == HomeView.DIR_RIGHT) d.desk.remoteMove(1);
+                else if (dir == HomeView.DIR_UP) d.desk.remoteReveal();
+                else if (dir == HomeView.DIR_DOWN) {
+                    if (d.desk.remoteTileCount() > 0) {
+                        remoteTileOkHeld = false;
+                        d.desk.remoteHide();
+                        setRemoteOwner(OWNER_CHROME, "tile down");
+                        chrome.showRemoteFocus(3); // 应用 = 跨屏导航锚点
+                    }
+                }
+            }
+            return true;
+        }
+        if (HomeView.isOkKey(code)) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && !remoteTileOkHeld) {
+                    remoteTileOkHeld = true;
+                    d.desk.remoteSetPressed(true);
+                    Log.i("Y700Nav", "tile OK down index=" + d.desk.remoteTile);
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                if (remoteTileOkHeld) {
+                    remoteTileOkHeld = false;
+                    d.desk.remoteSetPressed(false);
+                    d.desk.remoteLaunchFocused();
+                }
+                return true;
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                // 桌面根页面：Back 不退出投送；显示/回到默认图标焦点即可。
+                d.desk.remoteReveal();
+                Log.i("Y700Nav", "Back on desktop root consumed");
+            }
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+        }
+        return false;
+    }
+
+    boolean handleChromeRemoteKey(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        DeskActivity d = DeskActivity.current;
+        boolean hasTiles = d != null && d.desk != null && d.desk.remoteTileLoaded() && d.desk.remoteTileCount() > 0;
+        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                if (hasTiles && code == KeyEvent.KEYCODE_DPAD_UP) {
+                    chrome.hideRemoteFocus();
+                    setRemoteOwner(OWNER_TILE, "chrome up");
+                    d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                } else if (code == KeyEvent.KEYCODE_BACK) {
+                    if (hasTiles) {
+                        chrome.hideRemoteFocus();
+                        setRemoteOwner(OWNER_TILE, "chrome back cancels");
+                        d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                    } else {
+                        // 无图标：底栏就是底座根界面，Back 仅保证白环可见并停留。
+                        chrome.showRemoteFocus(chrome.remoteFocusHandler());
+                    }
+                } else {
+                    chrome.showRemoteFocus(chrome.remoteFocusHandler());
+                }
+            }
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (action == KeyEvent.ACTION_DOWN) chrome.showRemoteFocus(chrome.remoteFocusHandler());
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+        }
+        return chrome.handleRemoteKey(ev);
+    }
+
+    /** 宿主焦点在平板时，把 TV App 按键转成守护的 VD 注入；系统直接把按键送给 VD 时则原样到达 App。 */
+    boolean forwardKeyToVd(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+            Bridge.send("key " + code + " " + ev.getMetaState());
+            Log.i("Y700Nav", "forward keycode=" + code + " -> VD app");
+        }
+        return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+    }
+
+    void enterBaseRemote(DeskActivity d, String why) {
+        if (!casting || d == null || d.desk == null || !d.desk.remoteTileLoaded()) return;
+        remoteTileOkHeld = false;
+        if (d.desk.remoteTileCount() > 0) {
+            d.desk.remoteSetFocus(d.desk.remoteTile, true);
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_TILE, why);
+        } else {
+            d.desk.remoteHide();
+            chrome.showRemoteFocus(3);
+            setRemoteOwner(OWNER_CHROME, why + " empty->apps");
+        }
+    }
+
+    void onDeskReady(DeskActivity d) {
+        if (!casting || d == null || d.desk == null || !d.desk.remoteTileLoaded()) return;
+        vdThirdPartyForeground = false;
+        if (remoteOwner == OWNER_STARTING || remoteOwner == OWNER_RETURNING || remoteOwner == OWNER_APP) {
+            enterBaseRemote(d, "desk ready");
+        } else if (remoteOwner == OWNER_TILE) {
+            d.desk.remoteSetFocus(d.desk.remoteTile, true);
+            chrome.hideRemoteFocus();
+        }
+    }
+
+    void onDeskTileLaunched(DeskActivity d, Object tile) {
+        if (!casting) return;
+        vdThirdPartyForeground = true;
+        remoteTileOkHeld = false;
+        if (d != null && d.desk != null) d.desk.remoteHide();
+        chrome.hideRemoteFocus();
+        setRemoteOwner(OWNER_APP, "third-party TV app launched");
+    }
+
+    void onDeskFingerDown(DeskActivity d, int tileIndex) {
+        if (!casting || d == null || d.desk == null) return;
+        if (tileIndex >= 0 && d.desk.remoteTileCount() > 0) d.desk.remoteTile = tileIndex;
+        if (d.desk.remoteTileCount() > 0) {
+            remoteTileOkHeld = false;
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_TILE, "finger on VD desktop");
+        }
+    }
+
+    void onChromeFingerDown(int h) {
+        if (!casting) return;
+        remoteTileOkHeld = false;
+        if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
+        setRemoteOwner(OWNER_CHROME, "finger on host chrome");
     }
 
     // ---------------- 主界面 ----------------
@@ -662,6 +859,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
         casting = true;
+        remoteTileOkHeld = false;
+        vdThirdPartyForeground = false;
+        remoteOwner = OWNER_NONE;
+        chrome.hideRemoteFocus();
+        if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
+        setRemoteOwner(OWNER_STARTING, "start casting");
         screenIsOff = false;
         softScreenOff = false;
         applyKeepScreenOn();
@@ -714,6 +917,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
+        remoteTileOkHeld = false;
+        vdThirdPartyForeground = false;
+        setRemoteOwner(OWNER_NONE, "stop casting");
+        chrome.hideRemoteFocus();
+        if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
         h.removeCallbacks(castTick);
         h.removeCallbacks(castScreenIdle);
         restorePanelIfSoftOff("stopCasting");
@@ -823,28 +1031,45 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onHome() {
+            boolean fromApp = vdThirdPartyForeground || remoteOwner == OWNER_APP;
+            chrome.hideRemoteFocus();
+            if (fromApp) {
+                setRemoteOwner(OWNER_RETURNING, "chrome home");
+                h.postDelayed(() -> {
+                    if (casting && remoteOwner == OWNER_RETURNING) enterBaseRemote(DeskActivity.current, "home fallback");
+                }, 450);
+            }
             Bridge.send("am -n com.y700.probe/.DeskActivity");
+            if (!fromApp) enterBaseRemote(DeskActivity.current, "chrome home already desktop");
         }
 
         @Override
         public void onRecents() {
+            panelReturnHandler = 2;
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_CHROME, "open recents panel");
             panel.open(1);
             updatePreviewPaused();
         }
 
         @Override
         public void onApps() {
+            panelReturnHandler = 3;
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_CHROME, "open apps panel");
             panel.open(0);
             updatePreviewPaused();
         }
 
         @Override
         public void onRotateUi() {
+            setRemoteOwner(OWNER_CHROME, "chrome rotate");
             toggleUiOrientation();
         }
 
         @Override
         public void onSleepNow() {
+            setRemoteOwner(OWNER_CHROME, "chrome sleep");
             sleepHostNow(true);
         }
 
@@ -865,6 +1090,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onLaunch(AppPanel.AppItem item) {
             panel.setVisibility(View.GONE);
             updatePreviewPaused();
+            remoteTileOkHeld = false;
+            vdThirdPartyForeground = true;
+            if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_APP, "drawer launch");
             Recents.add(MainActivity.this, item.pkg, item.cls, item.label);
             Bridge.send("am -n " + item.pkg + "/" + item.cls);
             log("launch on vd " + item.pkg + "/" + item.cls);
@@ -1331,6 +1561,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             try { oldOnDestroy.dismiss(); } catch (Throwable ignored) { }
         }
         casting = false;
+        if (current == this) current = null;
         super.onDestroy();
     }
 
