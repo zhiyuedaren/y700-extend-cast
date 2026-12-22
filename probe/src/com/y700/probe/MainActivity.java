@@ -92,9 +92,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     TvPresentation tvPres;
     static final String TVDOCK_TAG = "Y700TvDock";
     int tvOverlayMode = 0; // 电视宿主UI镜像：0隐藏，1纯桌面Dock，2退出投送确认
-    // 电视端左侧平板音量 OSD：只观察实体音量键+读取真实 Music 流，1秒无继续操作自动消失。
+    // 电视端左侧平板音量 OSD：只观察实体音量键+读取真实 Music 流，2秒无继续操作自动消失（含纯桌面Dock模式）。
     static final String TVVOLUME_TAG = "Y700TvVolume";
-    static final long TV_VOLUME_OSD_MS = 1000L;
+    static final long TV_VOLUME_OSD_MS = 2000L;
     AudioManager audioManager;
     boolean tvVolumeOsdActive = false, tvVolumeOsdShown = false, tvVolumeOsdMuted = false;
     int tvVolumeOsdPercent = 0, tvVolumeOsdLevel = -1, tvVolumeOsdMax = -1, tvVolumeOsdMin = -1;
@@ -748,13 +748,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         try { return tvSurface.isValid(); } catch (Throwable ignored) { return false; }
     }
 
-    /** 仅电视输出且非纯桌面（App前台、指针、任务/抽屉面板等）显示；纯桌面Dock、黑屏、仅预览不显示。 */
+    /** 只要投送中电视输出就显示：纯桌面Dock、指针App、原生App、任务栏/抽屉均适用；黑屏、仅预览无电视不显示。 */
     boolean isTvVolumeOsdAllowed() {
-        if (!hasTvOutputNow() || softScreenOff) return false;
-        boolean pureDesktop = !vdThirdPartyForeground
-                && (remoteOwner == OWNER_TILE || remoteOwner == OWNER_CHROME)
-                && (panel == null || panel.getVisibility() != View.VISIBLE);
-        return !pureDesktop;
+        return hasTvOutputNow() && !softScreenOff;
     }
 
     void invalidateTvOverlayNow() {
@@ -794,12 +790,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (rawCode != 114 && rawCode != 115 && rawCode != 113) return;
         if (value != 1 && value != 2) return;
         if (!casting || softScreenOff) return;
-        if (!hasTvOutputNow()) {
-            Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " ignored reason=no_tv_output casting=" + casting + " tvReady=" + tvReady);
-            return;
-        }
         if (!isTvVolumeOsdAllowed()) {
-            Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " ignored reason=pure_desktop owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            Log.i(TVVOLUME_TAG, "volume key raw=" + rawCode + " ignored reason=no_tv_output casting=" + casting + " tvReady=" + tvReady);
             return;
         }
         long now = SystemClock.uptimeMillis();
@@ -2298,7 +2290,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     chrome.drawTvDock(canvas, w, h);
                 }
             }
-            // 音量条是瞬时操作反馈，叠在App/面板/确认框之上；纯桌面模式不画。
+            // 音量条是瞬时操作反馈，叠在App/面板/Dock/确认框之上；纯桌面Dock模式也显示。
             if (shouldDrawTvVolumeOsd()) {
                 chrome.drawTvVolume(canvas, w, h, tvVolumeOsdPercent, tvVolumeOsdMuted);
             }
