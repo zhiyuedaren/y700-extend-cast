@@ -745,14 +745,31 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         Log.i("Y700Nav", "cast exit canceled; continue casting owner=chrome");
     }
 
-    /** 宿主焦点在平板时，把 TV App 按键转成守护的 VD 注入；系统直接把按键送给 VD 时则原样到达 App。 */
+    /** 所有进入 owner=APP 的按键统一先问 AppInputRouter：原生透传 / 未配置兜底 / 未来指针与语义引擎。 */
     boolean forwardKeyToVd(KeyEvent ev) {
         int code = ev.getKeyCode(), action = ev.getAction();
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
                 || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+        AppInputRouter.Route route = AppInputRouter.active();
+        int mode = route == null ? AppInputRouter.MODE_UNCONFIGURED : route.mode;
         if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-            Bridge.send("key " + code + " " + ev.getMetaState());
-            Log.i("Y700Nav", "forward keycode=" + code + " -> VD app");
+            Log.i(AppInputRouter.TAG, "routeKey app=" + (route == null ? "?" : route.label)
+                    + " pkg=" + (route == null ? "?" : route.pkg) + " mode=" + AppInputRouter.MODE_NAMES[mode]
+                    + " handler=" + (route == null ? "legacy_no_active_route" : route.handlerName())
+                    + " keycode=" + code);
+        }
+        if (mode == AppInputRouter.MODE_TV_NATIVE || mode == AppInputRouter.MODE_UNCONFIGURED) {
+            // TV_NATIVE 正常原生透传；UNCONFIGURED 尚未由用户选模式，暂沿用旧透传作为兼容兜底，不宣称已适配。
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                Bridge.send("key " + code + " " + ev.getMetaState());
+                Log.i("Y700Nav", "forward keycode=" + code + " -> VD app (route=" + AppInputRouter.MODE_NAMES[mode] + ")");
+            }
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
+        }
+        // POINTER / SEMANTIC 的路由分支已固定；对应引擎尚未接入前只消费，绝不把未翻译的原始键伪装成原生支持。
+        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+            Log.i(AppInputRouter.TAG, "routeKey pending engine mode=" + AppInputRouter.MODE_NAMES[mode]
+                    + " keycode=" + code + " consumed without native fallback");
         }
         return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
     }
@@ -774,6 +791,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void onDeskReady(DeskActivity d) {
         if (!casting || d == null || d.desk == null || !d.desk.remoteTileLoaded()) return;
         vdThirdPartyForeground = false;
+        AppInputRouter.clear(this, "desk_ready");
         if (remoteOwner == OWNER_STARTING || remoteOwner == OWNER_RETURNING || remoteOwner == OWNER_APP) {
             enterBaseRemote(d, "desk ready");
         } else if (remoteOwner == OWNER_TILE) {
@@ -792,6 +810,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         castExitBackArmedUntil = 0L;
         vdThirdPartyForeground = true;
         remoteTileOkHeld = false;
+        if (tile instanceof DeskActivity.Tile) {
+            DeskActivity.Tile t = (DeskActivity.Tile) tile;
+            AppInputRouter.enterApp(this, t.pkg, t.cls, t.label, "desk_tile");
+        }
         if (d != null && d.desk != null) d.desk.remoteHide();
         chrome.hideRemoteFocus();
         setRemoteOwner(OWNER_APP, "third-party TV app launched");
@@ -1089,6 +1111,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
         casting = true;
+        AppInputRouter.clear(this, "start_casting");
         castExitBackArmedUntil = 0L;
         exitCastPrepared = false;
         h.removeCallbacks(menuLongTask);
@@ -1151,6 +1174,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
+        AppInputRouter.clear(this, "stop_casting");
         castExitBackArmedUntil = 0L;
         h.removeCallbacks(menuLongTask);
         menuHeld = false; menuLongFired = false;
@@ -1342,6 +1366,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             vdThirdPartyForeground = true;
             if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
             chrome.hideRemoteFocus();
+            AppInputRouter.enterApp(MainActivity.this, item.pkg, item.cls, item.label, "drawer_or_task_switch");
             setRemoteOwner(OWNER_APP, "drawer launch");
             Recents.add(MainActivity.this, item.pkg, item.cls, item.label);
             Bridge.send("am -n " + item.pkg + "/" + item.cls);
