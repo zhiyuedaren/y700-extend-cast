@@ -58,6 +58,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     static final long CAST_EXIT_BACK_WINDOW_MS = 2000L;
     long castExitBackArmedUntil = 0L; // 底栏第一次Back提示后，仅2秒内第二次Back或断开按钮进入退出确认
     boolean exitCastPrepared = false; // 已确认退出，允许真正执行stopCasting
+    // 遥控 MENU：短按留给前台 App 自己的菜单；按住达到阈值则呼出“运行中”任务栏并直接聚焦任务块。
+    static final long MENU_LONG_MS = 560L;
+    boolean menuHeld = false, menuLongFired = false;
+    int menuMetaState = 0;
 
     Handler h = new Handler(Looper.getMainLooper());
     DisplayManager dm;
@@ -396,12 +400,70 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // 第二屏：MENU 先进入缓冲判定（短按给 App 菜单，长按全局呼出运行中），不直接透传给第三方。
+        if (casting && handleMenuKey(event)) return true;
         // 首屏遥控器/手柄数字键：只接管四向与确认/Back；Home/Menu/音量/电源等保持系统语义。
         if (!casting && home != null && home.getVisibility() == View.VISIBLE && home.handleRemoteKey(event)) {
             return true;
         }
         if (casting && handleSecondScreenKey(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    final Runnable menuLongTask = new Runnable() {
+        @Override public void run() {
+            if (!casting || !menuHeld || menuLongFired) return;
+            menuLongFired = true;
+            Log.i("Y700Nav", "MENU long press >= " + MENU_LONG_MS + "ms -> open 运行中 direct task focus");
+            openTasksFromMenu();
+        }
+    };
+
+    /** 接管第二屏全部 MENU 键：先本地缓冲，短按只给前台 App 自己的菜单，长按只打开运行中。 */
+    boolean handleMenuKey(KeyEvent ev) {
+        if (ev.getKeyCode() != KeyEvent.KEYCODE_MENU) return false;
+        int action = ev.getAction();
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (ev.getRepeatCount() == 0 && !menuHeld) {
+                menuHeld = true; menuLongFired = false; menuMetaState = ev.getMetaState();
+                h.removeCallbacks(menuLongTask);
+                h.postDelayed(menuLongTask, MENU_LONG_MS);
+                Log.i("Y700Nav", "MENU down buffered owner=" + OWNER_NAMES[remoteOwner]);
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            if (!menuHeld) return true;
+            h.removeCallbacks(menuLongTask);
+            menuHeld = false;
+            if (menuLongFired) {
+                menuLongFired = false;
+                Log.i("Y700Nav", "MENU up consumed after long press (no app menu)");
+                return true;
+            }
+            Log.i("Y700Nav", "MENU short press -> app own menu owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            if (vdThirdPartyForeground || remoteOwner == OWNER_APP) {
+                Bridge.send("key " + KeyEvent.KEYCODE_MENU + " " + menuMetaState);
+            }
+            return true;
+        }
+        return true;
+    }
+
+    void openTasksFromMenu() {
+        if (!casting || panel == null) return;
+        if (softScreenOff) wakeFromSoftScreenOff();
+        if (chrome.isExitConfirmVisible()) chrome.closeExitConfirm();
+        DeskActivity dd = DeskActivity.current;
+        if (dd != null && dd.desk != null && dd.desk.dialogOpen) dd.desk.cancelRemoveDialogForTasks();
+        castExitBackArmedUntil = 0L;
+        remoteTileOkHeld = false;
+        chrome.hideRemoteFocus();
+        if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
+        setRemoteOwner(OWNER_CHROME, "long MENU -> tasks");
+        panel.openTasksDirect();
+        updatePreviewPaused();
+        Log.i("Y700Nav", "tasks opened by long MENU direct, vd=" + vdId);
     }
 
     // ---------------- 第二屏：底座桌面 / 宿主底栏 / App 前台 遥控归属 ----------------
@@ -946,6 +1008,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         casting = true;
         castExitBackArmedUntil = 0L;
         exitCastPrepared = false;
+        h.removeCallbacks(menuLongTask);
+        menuHeld = false; menuLongFired = false;
         remoteTileOkHeld = false;
         vdThirdPartyForeground = false;
         remoteOwner = OWNER_NONE;
@@ -1005,6 +1069,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
         castExitBackArmedUntil = 0L;
+        h.removeCallbacks(menuLongTask);
+        menuHeld = false; menuLongFired = false;
         remoteTileOkHeld = false;
         vdThirdPartyForeground = false;
         setRemoteOwner(OWNER_NONE, "stop casting");
@@ -1205,11 +1271,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             updatePreviewPaused();
             remoteTileOkHeld = false;
             if (!casting) return;
-            if (vdThirdPartyForeground) {
+            if (vdThirdPartyForeground && panel != null && !panel.tasksEmptiedByPanel) {
                 chrome.hideRemoteFocus();
                 setRemoteOwner(OWNER_APP, "drawer closed -> vd app still foreground");
                 return;
             }
+            // 任务栏里确认关闭了最后的虚拟屏任务：底层已无该App，回底座桌面并清掉旧的前台标记。
+            vdThirdPartyForeground = false;
             DeskActivity d = DeskActivity.current;
             if (d != null && d.desk != null && d.desk.remoteTileLoaded()) {
                 enterBaseRemote(d, "drawer closed");

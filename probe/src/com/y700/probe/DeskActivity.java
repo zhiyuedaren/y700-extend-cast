@@ -94,6 +94,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         MainActivity m = MainActivity.current;
         if (m != null) {
+            // MENU 即使在 DeskActivity 聚焦、或 owner=app 守卫之前也必须先缓冲：短按给 App，长按全局呼出运行中。
+            if (m.casting && m.handleMenuKey(event)) return true;
             // APP 前台的按键若由宿主转发，会再注入 VD 给第三方 App；此时桌面绝不能再次转发形成回环。
             if (m.remoteOwner == MainActivity.OWNER_APP) return true;
             if (m.handleSecondScreenKey(event)) return true;
@@ -380,6 +382,14 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 }
             }
             return true;
+        }
+
+        /** 长按 MENU 全局呼出任务栏时，收起桌面的移除确认框，避免两层模态叠在一起。 */
+        void cancelRemoveDialogForTasks() {
+            if (!dialogOpen) return;
+            dialogOpen = false; pendingRemove = null; dialogRemoteVisible = false; dialogRemotePressed = false;
+            invalidate();
+            android.util.Log.i(RTAG, "remove confirm dismissed by long MENU -> tasks");
         }
 
         boolean remoteReveal() {
