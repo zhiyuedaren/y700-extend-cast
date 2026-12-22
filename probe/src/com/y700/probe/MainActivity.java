@@ -419,16 +419,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         boolean nav = ok || HomeView.directionOf(code) >= 0 || code == KeyEvent.KEYCODE_BACK;
         // 抽屉/最近任务浮层：内部遥控导航后续再做；此处只允许 Back 关闭，其他导航键吞掉防止穿透底层。
         if (panel != null && panel.getVisibility() == View.VISIBLE) {
-            if (code == KeyEvent.KEYCODE_BACK) {
-                if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-                    panel.setVisibility(View.GONE);
-                    updatePreviewPaused();
-                    setRemoteOwner(OWNER_CHROME, "panel closed by back");
-                    chrome.showRemoteFocus(panelReturnHandler);
-                }
-                return true;
-            }
-            return nav;
+            // 应用抽屉遥控：App 网格 ↔ 左侧栏目 ↔ 再 Back 关闭回桌面，全部由 AppPanel 同一套焦点状态机处理。
+            return panel.handleRemoteKey(ev);
         }
         // 挂机黑屏中：任意遥控导航/确认键先唤醒平板并消费，不盲操作隐藏界面。
         if (softScreenOff) {
@@ -1211,6 +1203,20 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onClose() {
             panel.setVisibility(View.GONE);
             updatePreviewPaused();
+            remoteTileOkHeld = false;
+            if (!casting) return;
+            if (vdThirdPartyForeground) {
+                chrome.hideRemoteFocus();
+                setRemoteOwner(OWNER_APP, "drawer closed -> vd app still foreground");
+                return;
+            }
+            DeskActivity d = DeskActivity.current;
+            if (d != null && d.desk != null && d.desk.remoteTileLoaded()) {
+                enterBaseRemote(d, "drawer closed");
+            } else {
+                setRemoteOwner(OWNER_CHROME, "drawer closed no desk");
+                chrome.showRemoteFocus(3);
+            }
         }
 
         @Override

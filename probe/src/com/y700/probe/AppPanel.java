@@ -17,6 +17,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -112,7 +114,10 @@ public class AppPanel extends View {
     long tasksStamp = 0;
 
     // 命中区域（每帧重建，均在设计坐标）
-    static class CardHit { RectF card = new RectF(), pin = new RectF(); AppItem item; }
+    static class CardHit {
+        RectF card = new RectF(), pin = new RectF(); AppItem item;
+        int group, row, col, rows, groupStart, groupSize;
+    }
     static class TaskHit { RectF card = new RectF(), open = new RectF(), stop = new RectF(); TaskGroup group; }
     final List<CardHit> cardHits = new ArrayList<>();
     final List<TaskHit> taskHits = new ArrayList<>();
@@ -139,6 +144,14 @@ public class AppPanel extends View {
     long downT;
     boolean moved, longFired, downInSnack, downInContent;
     int downKind, downIdx;
+    // 遥控抽屉焦点：右侧 App 网格 / 左侧栏目；进入抽屉默认在“全部”的第一个 App。
+    static final int REMOTE_ZONE_APP = 0, REMOTE_ZONE_SIDEBAR = 1;
+    static final long REMOTE_LONG_MS = 560L;
+    boolean remoteVisible = false;
+    int remoteZone = REMOTE_ZONE_APP;
+    String remoteAppKey = null;
+    int remoteSidebar = -1; // -1=全部，0..5=具体分类
+    boolean remoteOkHeld = false, remoteLongFired = false;
     static final int HIT_NONE = 0, HIT_APP = 1, HIT_PIN = 2, HIT_NAV_LIB = 3, HIT_NAV_RUN = 4, HIT_CAT = 5,
             HIT_TASK_OPEN = 6, HIT_TASK_STOP = 7, HIT_TASK_CARD = 8, HIT_ALLCLOSE = 9, HIT_SNACK = 10, HIT_CLOSE = 11;
     static final int DIALOG_NONE = 0, DIALOG_CANCEL = 1, DIALOG_CONFIRM = 2;
@@ -163,6 +176,20 @@ public class AppPanel extends View {
         this.dialogType = 0;
         this.snackUntil = 0;
         moved = false; longFired = false; downInSnack = false;
+        h.removeCallbacks(remoteLongPressTask);
+        remoteOkHeld = false; remoteLongFired = false;
+        if (tab == 0) {
+            // 每次进入应用抽屉都从“全部”顶部开始，默认遥控焦点是第一张 App 卡片。
+            category = -1;
+            scrollLib = 0f;
+            remoteZone = REMOTE_ZONE_APP;
+            remoteAppKey = null;
+            remoteSidebar = -1;
+            remoteVisible = true;
+            Log.i("Y700Panel", "drawer open -> zone=app category=all default=first_app");
+        } else {
+            remoteVisible = false;
+        }
         refreshPinned();
         setVisibility(VISIBLE);
         if (!loaded) loadAppsAsync();
@@ -353,6 +380,7 @@ public class AppPanel extends View {
         drawSidebar(c);
         if (tab == 0) drawLibrary(c); else drawTasks(c);
         if (dialogType == 0) drawSnack(c); else drawDialog(c);
+        if (remoteVisible && tab == 0 && dialogType == 0) drawRemoteFocus(c);
         c.restore();
     }
 
@@ -460,7 +488,20 @@ public class AppPanel extends View {
     // ---------------- 应用库 ----------------
     void drawLibrary(Canvas c) {
         c.drawText("应用库", 296, 66, fp(35, 0xFFF4F8F5, U.BOLD));
-        c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
+        if (remoteVisible && remoteZone == REMOTE_ZONE_SIDEBAR) {
+            c.drawText("遥控：↑↓ 选择左侧栏目 · OK 进入右侧应用 · Back 回到桌面", 296, 99, fp(14.5f, COL_JADE_SOFT, U.MED));
+        } else if (remoteVisible && loaded) {
+            AppItem ra = remoteFocusedDataItem();
+            if (ra != null) {
+                boolean rp = isPinned(ra);
+                String hint = rp ? "遥控：长按 OK 解除钉到首页" : "遥控：长按 OK 钉到首页";
+                c.drawText(hint + " · 点按 OK 打开应用", 296, 99, fp(14.5f, rp ? COL_AMBER : COL_JADE_SOFT, U.MED));
+            } else {
+                c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
+            }
+        } else {
+            c.drawText("按用途归类 · 点按打开应用，点右上角图钉固定到首页", 296, 99, fp(14, COL_DIM, U.SANS));
+        }
         // 已固定概览条
         U.rr(c, 296, 122, 1264, 68, 20, U.fill(0x1A4ADEA8));
         U.rr(c, 296, 122, 1264, 68, 20, U.stroke(0x304ADEA8, 1));
@@ -525,6 +566,8 @@ public class AppPanel extends View {
             line.setShader(new LinearGradient(lx, 0, 1560, 0, new int[]{0x13FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
             c.drawRect(lx, y + 11, 1560, y + 12, line);
             float gy = y + 33;
+            int groupStart = cardHits.size();
+            int groupRows = (list.size() + 5) / 6;
             for (int i = 0; i < list.size(); i++) {
                 int row = i / 6, col = i % 6;
                 float x = 296 + col * (cw + 16);
@@ -555,6 +598,8 @@ public class AppPanel extends View {
                 CardHit hit = new CardHit(); hit.item = a;
                 hit.card.set(x, yy, x + cw, yy + 128);
                 hit.pin.set(px, py, px + 32, py + 32);
+                hit.group = cat; hit.row = row; hit.col = col; hit.rows = groupRows;
+                hit.groupStart = groupStart; hit.groupSize = list.size();
                 cardHits.add(hit);
             }
             int rows = (list.size() + 5) / 6;
@@ -870,6 +915,247 @@ public class AppPanel extends View {
         return HIT_NONE;
     }
 
+    // ---------------- 应用抽屉遥控：右侧 App 网格 ↔ 左侧栏目 ----------------
+    AppItem remoteFocusedDataItem() {
+        if (remoteAppKey != null) {
+            for (AppItem a : all) if (remoteAppKey.equals(a.key())) return a;
+        }
+        for (AppItem a : all) if (category < 0 || a.cat == category) return a;
+        return null;
+    }
+
+    int remoteFocusIndex() {
+        if (tab != 0 || cardHits.isEmpty()) return -1;
+        if (remoteAppKey != null) {
+            for (int i = 0; i < cardHits.size(); i++) if (remoteAppKey.equals(cardHits.get(i).item.key())) return i;
+        }
+        AppItem first = remoteFocusedDataItem();
+        if (first != null) {
+            for (int i = 0; i < cardHits.size(); i++) if (first.key().equals(cardHits.get(i).item.key())) return i;
+        }
+        return -1;
+    }
+
+    String firstKeyInCategory(int cat) {
+        for (AppItem a : all) if (cat < 0 || a.cat == cat) return a.key();
+        return null;
+    }
+
+    void remoteEnsureAppVisible(int idx) {
+        if (idx < 0 || idx >= cardHits.size()) return;
+        RectF r = cardHits.get(idx).card;
+        float old = scrollLib;
+        if (r.top < 222f) scrollLib += r.top - 222f;
+        else if (r.bottom > 900f) scrollLib += r.bottom - 900f;
+        scrollLib = Math.max(0f, Math.min(maxLib, scrollLib));
+        if (scrollLib != old) invalidate();
+    }
+
+    void remoteMoveApp(int dir) {
+        int idx = remoteFocusIndex();
+        if (idx < 0) return;
+        CardHit cur = cardHits.get(idx);
+        int end = cur.groupStart + cur.groupSize;
+        int target = idx;
+        if (dir == HomeView.DIR_LEFT) {
+            // 全部视图里分类是连续排列的：左右按显示顺序逐张移动，行末/分类末自然接下一项，避免只有1项的影音行右键“卡死”。
+            if (idx > 0) target = idx - 1;
+        } else if (dir == HomeView.DIR_RIGHT) {
+            if (idx + 1 < cardHits.size()) target = idx + 1;
+        } else if (dir == HomeView.DIR_UP) {
+            if (cur.row > 0) {
+                target = idx - 6;
+            } else if (cur.groupStart > 0) {
+                CardHit prevLast = cardHits.get(cur.groupStart - 1);
+                int t = prevLast.groupStart + (prevLast.rows - 1) * 6 + cur.col;
+                int prevEnd = prevLast.groupStart + prevLast.groupSize;
+                if (t >= prevEnd) t = prevEnd - 1;
+                target = t;
+            }
+        } else if (dir == HomeView.DIR_DOWN) {
+            if (cur.row + 1 < cur.rows && idx + 6 < end) {
+                target = idx + 6;
+            } else if (cur.row + 1 >= cur.rows) {
+                int nextStart = end;
+                if (nextStart < cardHits.size()) {
+                    CardHit nextFirst = cardHits.get(nextStart);
+                    int t = nextStart + cur.col;
+                    int nextEnd = nextStart + nextFirst.groupSize;
+                    if (t >= nextEnd) t = nextEnd - 1;
+                    target = t;
+                }
+            }
+        }
+        if (target >= 0 && target < cardHits.size()) {
+            remoteAppKey = cardHits.get(target).item.key();
+            remoteEnsureAppVisible(target);
+        }
+        invalidate();
+        AppItem now = remoteFocusedDataItem();
+        Log.i("Y700Panel", "remote app move dir=" + dir + " index=" + target + "/" + cardHits.size()
+                + " app=" + (now == null ? "?" : now.label) + " scroll=" + scrollLib);
+    }
+
+    void remoteMoveSidebar(int delta) {
+        int ord = remoteSidebar + 1; // 0=全部, 1..6=六个分类
+        int next = Math.max(0, Math.min(6, ord + delta));
+        if (next != ord) {
+            remoteSidebar = next - 1;
+            invalidate();
+            Log.i("Y700Panel", "remote sidebar focus=" + (remoteSidebar < 0 ? "全部" : CAT_NAMES[remoteSidebar]));
+        }
+    }
+
+    void remoteActivateSidebar() {
+        int cat = remoteSidebar;
+        String first = firstKeyInCategory(cat);
+        if (first == null) {
+            showSnack("该栏目暂无应用", "", null, false);
+            Log.i("Y700Panel", "remote sidebar empty cat=" + cat);
+            return;
+        }
+        category = cat;
+        scrollLib = 0f;
+        remoteAppKey = first;
+        remoteZone = REMOTE_ZONE_APP;
+        remoteVisible = true;
+        invalidate();
+        AppItem a = remoteFocusedDataItem();
+        Log.i("Y700Panel", "remote sidebar enter cat=" + (cat < 0 ? "全部" : CAT_NAMES[cat])
+                + " -> first app=" + (a == null ? "?" : a.label));
+    }
+
+    void remoteActivateApp() {
+        int idx = remoteFocusIndex();
+        if (idx < 0 || idx >= cardHits.size()) return;
+        AppItem a = cardHits.get(idx).item;
+        Log.i("Y700Panel", "remote app OK launch=" + a.label + " " + a.pkg);
+        h.removeCallbacks(taskPoll);
+        perform(HIT_APP, idx);
+    }
+
+    void togglePinItem(AppItem a, String source) {
+        if (a == null) return;
+        boolean now = !isPinned(a);
+        DeskPins.setPinned(getContext(), a.pkg, a.cls, a.label, now);
+        refreshPinned();
+        showSnack((now ? "已固定「" : "已取消固定「") + a.label + "」" + (now ? "到首页" : ""), "撤销", a, now);
+        Log.i("Y700Panel", "pin toggle source=" + source + " app=" + a.label + " nowPinned=" + now);
+    }
+
+    final Runnable remoteLongPressTask = new Runnable() {
+        @Override public void run() {
+            if (!remoteOkHeld || !remoteVisible || tab != 0 || remoteZone != REMOTE_ZONE_APP || dialogType != 0) return;
+            int idx = remoteFocusIndex();
+            if (idx < 0 || idx >= cardHits.size()) return;
+            AppItem a = cardHits.get(idx).item;
+            remoteLongFired = true;
+            togglePinItem(a, "remote_long");
+            invalidate();
+        }
+    };
+
+    /** 遥控器抽屉键处理：App 区初始第一项；Back→左栏；左栏上下选栏目，OK/→进入右侧；左栏再 Back 关闭回桌面。 */
+    public boolean handleRemoteKey(KeyEvent ev) {
+        if (getVisibility() != VISIBLE) return false;
+        int code = ev.getKeyCode(), action = ev.getAction();
+        boolean ok = HomeView.isOkKey(code);
+        int dir = HomeView.directionOf(code);
+        boolean nav = ok || dir >= 0 || code == KeyEvent.KEYCODE_BACK;
+        if (!nav) return false;
+        if (tab != 0) {
+            if (code == KeyEvent.KEYCODE_BACK && action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) hideOverlay();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                h.removeCallbacks(remoteLongPressTask);
+                remoteOkHeld = false; remoteLongFired = false;
+                if (remoteZone == REMOTE_ZONE_APP) {
+                    remoteZone = REMOTE_ZONE_SIDEBAR;
+                    remoteSidebar = category;
+                    remoteVisible = true;
+                    invalidate();
+                    Log.i("Y700Panel", "Back from apps -> sidebar focus=" + (remoteSidebar < 0 ? "全部" : CAT_NAMES[remoteSidebar]));
+                } else {
+                    Log.i("Y700Panel", "Back on sidebar -> close drawer, return desktop");
+                    hideOverlay();
+                }
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (!remoteVisible) {
+                remoteVisible = true;
+                invalidate();
+                Log.i("Y700Panel", "remote focus ON zone=" + (remoteZone == REMOTE_ZONE_APP ? "app" : "sidebar"));
+            }
+        }
+        if (dir >= 0) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (remoteOkHeld) return true;
+                h.removeCallbacks(remoteLongPressTask);
+                if (remoteZone == REMOTE_ZONE_APP) remoteMoveApp(dir);
+                else {
+                    if (dir == HomeView.DIR_UP) remoteMoveSidebar(-1);
+                    else if (dir == HomeView.DIR_DOWN) remoteMoveSidebar(1);
+                    else if (dir == HomeView.DIR_RIGHT) remoteActivateSidebar();
+                }
+            }
+            return true;
+        }
+        if (ok) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.getRepeatCount() == 0 && !remoteOkHeld) {
+                    remoteOkHeld = true; remoteLongFired = false; remoteVisible = true;
+                    if (remoteZone == REMOTE_ZONE_APP) {
+                        h.removeCallbacks(remoteLongPressTask);
+                        h.postDelayed(remoteLongPressTask, REMOTE_LONG_MS);
+                    }
+                    invalidate();
+                    Log.i("Y700Panel", "remote OK down zone=" + (remoteZone == REMOTE_ZONE_APP ? "app" : "sidebar"));
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                h.removeCallbacks(remoteLongPressTask);
+                if (remoteOkHeld) {
+                    remoteOkHeld = false;
+                    boolean wasLong = remoteLongFired;
+                    remoteLongFired = false;
+                    invalidate();
+                    if (!wasLong) {
+                        if (remoteZone == REMOTE_ZONE_APP) remoteActivateApp();
+                        else remoteActivateSidebar();
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void drawRemoteFocus(Canvas c) {
+        if (!remoteVisible || tab != 0 || dialogType != 0) return;
+        float e = remoteOkHeld ? 3f : 5f;
+        Paint glow = U.stroke(remoteOkHeld ? 0x994ADEA8 : 0x554ADEA8, remoteOkHeld ? 10f : 8f);
+        Paint ring = U.stroke(remoteOkHeld ? 0xFFFFFFFF : 0xFFEAFFF6, remoteOkHeld ? 3.5f : 3f);
+        if (remoteZone == REMOTE_ZONE_SIDEBAR) {
+            RectF r = remoteSidebar < 0 ? new RectF(22, 281, 234, 325) : rCats[remoteSidebar];
+            U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 13f + e, glow);
+            if (remoteOkHeld) U.rr(c, r.left, r.top, r.width(), r.height(), 13f, U.fill(0x33FFFFFF));
+            U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 13f + e, ring);
+            return;
+        }
+        int idx = remoteFocusIndex();
+        if (idx < 0 || idx >= cardHits.size()) return;
+        RectF r = cardHits.get(idx).card;
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 21f + e, glow);
+        if (remoteOkHeld && !remoteLongFired) U.rr(c, r.left, r.top, r.width(), r.height(), 21f, U.fill(0x33FFFFFF));
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 21f + e, ring);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent ev) {
         fit();
         float x = (ev.getX() - offX) / s, y = (ev.getY() - offY) / s;
@@ -877,6 +1163,12 @@ public class AppPanel extends View {
         if (act == MotionEvent.ACTION_DOWN) {
             moved = false; longFired = false; downInSnack = false;
             downX = x; downY = y; downT = SystemClock.uptimeMillis();
+            if (remoteVisible || remoteOkHeld) {
+                remoteVisible = false; remoteOkHeld = false; remoteLongFired = false;
+                h.removeCallbacks(remoteLongPressTask);
+                invalidate();
+                Log.i("Y700Panel", "input mode=touch remote ring OFF");
+            }
             if (dialogType != 0) {
                 downDialog = rDialogCancel.contains(x, y) ? DIALOG_CANCEL : (rDialogConfirm.contains(x, y) ? DIALOG_CONFIRM : DIALOG_NONE);
                 return true;
@@ -889,7 +1181,9 @@ public class AppPanel extends View {
             // 从应用卡片/任务卡片上起手也允许拖动列表；侧栏、右上按钮等不算滚动区域
             downInContent = tab == 0 ? (x >= 296 && x <= 1560 && y >= 210 && y <= 980)
                     : (x >= 296 && x <= 1560 && y >= 122 && y <= 800);
-            if (downKind == HIT_TASK_CARD) {
+            // 任务卡片长按仍为强制停止高级入口；应用库卡片长按统一为钉到首页/解除钉到首页。
+            // 小图钉命中 HIT_PIN 不调度长按，保留“点一下图钉切换固定”的既有触屏逻辑。
+            if (downKind == HIT_TASK_CARD || (tab == 0 && downKind == HIT_APP && loaded)) {
                 h.postDelayed(longPressTask, 560);
             }
             return true;
@@ -938,14 +1232,28 @@ public class AppPanel extends View {
             return true;
         }
         if (act == MotionEvent.ACTION_CANCEL) {
-            h.removeCallbacks(longPressTask); downInSnack = false; return true;
+            h.removeCallbacks(longPressTask); downInSnack = false;
+            remoteOkHeld = false; remoteLongFired = false; h.removeCallbacks(remoteLongPressTask);
+            return true;
         }
         return true;
     }
 
     final Runnable longPressTask = new Runnable() {
         @Override public void run() {
-            if (moved || downKind != HIT_TASK_CARD || downIdx < 0 || downIdx >= taskHits.size()) return;
+            if (moved) return;
+            if (tab == 0 && downKind == HIT_APP && loaded) {
+                if (downIdx < 0 || downIdx >= cardHits.size()) return;
+                longFired = true;
+                AppItem a = cardHits.get(downIdx).item;
+                remoteZone = REMOTE_ZONE_APP;
+                remoteSidebar = category;
+                remoteAppKey = a.key();
+                remoteVisible = false;
+                togglePinItem(a, "touch_long");
+                return;
+            }
+            if (downKind != HIT_TASK_CARD || downIdx < 0 || downIdx >= taskHits.size()) return;
             longFired = true;
             dialogGroup = taskHits.get(downIdx).group;
             dialogType = 2;
@@ -974,19 +1282,29 @@ public class AppPanel extends View {
             if (tab == 1) { tab = 0; h.removeCallbacks(taskPoll); }
             category = idx < 0 ? -1 : idx;
             scrollLib = 0;
+            remoteZone = REMOTE_ZONE_APP;
+            remoteSidebar = category;
+            remoteAppKey = firstKeyInCategory(category);
+            remoteVisible = false;
+            remoteOkHeld = false; remoteLongFired = false; h.removeCallbacks(remoteLongPressTask);
             invalidate();
             return;
         }
         if (kind == HIT_PIN && idx >= 0 && idx < cardHits.size()) {
             AppItem a = cardHits.get(idx).item;
-            boolean now = !isPinned(a);
-            DeskPins.setPinned(getContext(), a.pkg, a.cls, a.label, now);
-            refreshPinned();
-            showSnack((now ? "已固定「" : "已取消固定「") + a.label + "」" + (now ? "到首页" : ""), "撤销", a, now);
+            remoteZone = REMOTE_ZONE_APP;
+            remoteSidebar = category;
+            remoteAppKey = a.key();
+            remoteVisible = false;
+            togglePinItem(a, "touch_pin_icon");
             return;
         }
         if (kind == HIT_APP && idx >= 0 && idx < cardHits.size()) {
             AppItem a = cardHits.get(idx).item;
+            remoteZone = REMOTE_ZONE_APP;
+            remoteSidebar = category;
+            remoteAppKey = a.key();
+            remoteVisible = false;
             h.removeCallbacks(taskPoll);
             if (listener != null) listener.onLaunch(a);
             return;
