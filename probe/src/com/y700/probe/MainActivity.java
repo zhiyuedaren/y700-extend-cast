@@ -10,7 +10,9 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -87,6 +89,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     Mirror mirror;
     TvPresentation tvPres;
+    static final String TVDOCK_TAG = "Y700TvDock";
+    int tvOverlayMode = 0; // 电视宿主UI镜像：0隐藏，1纯桌面Dock，2退出投送确认
     int tvDisplayId = -1; // 当前电视输出绑定的外接屏；拔线只摘电视输出，虚拟屏/preview 继续
     boolean casting = false;
     boolean previewReady = false;
@@ -489,6 +493,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         chrome = new CastChrome(this);
         chrome.setListener(chromeListener);
+        chrome.setTvInvalidator(() -> {
+            TvPresentation p = tvPres;
+            if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
+        });
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
         // v0.5：视频 16:9 顶部对齐（y=0..1710），底部 194px 是独立石墨控制台，完全在视频之外、不遮挡任何画面
 
@@ -673,10 +681,47 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     // ---------------- 第二屏：底座桌面 / 宿主底栏 / App 前台 遥控归属 ----------------
     void setRemoteOwner(int owner, String why) {
-        if (remoteOwner == owner) return;
+        if (remoteOwner == owner) { syncTvOverlay(false); return; }
         remoteOwner = owner;
         Log.i("Y700Nav", "owner " + OWNER_NAMES[owner] + " (" + why + ")");
+        syncTvOverlay(false);
     }
+
+    // ---------------- 电视端宿主 UI 镜像：纯桌面才显示悬浮 Dock ----------------
+    /** 0=不画；1=纯桌面常显只读Dock；2=退出确认模态（任何路由都需可见）。 */
+    int computeTvOverlayMode() {
+        if (!casting || chrome == null || softScreenOff) return 0;
+        if (chrome.isExitConfirmVisible()) return 2;
+        if (vdThirdPartyForeground) return 0;
+        if (panel != null && panel.getVisibility() == View.VISIBLE) return 0;
+        if (remoteOwner == OWNER_TILE || remoteOwner == OWNER_CHROME) return 1;
+        return 0;
+    }
+
+    static String tvOverlayModeName(int m) {
+        return m == 1 ? "dock_desktop" : (m == 2 ? "exit_confirm" : "hidden");
+    }
+
+    void syncTvOverlay(boolean force) {
+        int nm = computeTvOverlayMode();
+        boolean changed = nm != tvOverlayMode;
+        if (!changed && !force) return;
+        if (changed) Log.i(TVDOCK_TAG, "tv overlay " + tvOverlayModeName(tvOverlayMode) + " -> " + tvOverlayModeName(nm) + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground + " panel=" + (panel != null && panel.getVisibility() == View.VISIBLE));
+        tvOverlayMode = nm;
+        TvPresentation p = tvPres;
+        if (p != null && p.overlay != null) {
+            if (force) p.overlay.postInvalidateOnAnimation();
+            else p.overlay.invalidate();
+        }
+    }
+
+    final Runnable tvOverlayWatch = new Runnable() {
+        @Override public void run() {
+            if (!casting) return;
+            syncTvOverlay(false);
+            h.postDelayed(this, 100);
+        }
+    };
 
     /** 由 MainActivity.dispatchKeyEvent 或 VD 的 DeskActivity.dispatchKeyEvent 调用，保证无论系统焦点在哪个屏都按同一归属处理。 */
     boolean handleSecondScreenKey(KeyEvent ev) {
@@ -1227,6 +1272,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             TvPresentation p = new TvPresentation(ctx, ext);
             tvPres = p;
             p.show();
+            syncTvOverlay(true);
             log("Presentation.show ok display=" + did + " (virtual display untouched)");
         } catch (Throwable t) {
             Log.e(TAG, "Presentation fail", t);
@@ -1296,6 +1342,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         h.removeCallbacks(castTick);
         h.postDelayed(castTick, 1000);
+        h.removeCallbacks(tvOverlayWatch);
+        h.postDelayed(tvOverlayWatch, 100);
         if (previewSv.getHolder().getSurface() != null && previewSv.getHolder().getSurface().isValid()) {
             previewReady = true;
             maybeStartMirror();
@@ -1334,6 +1382,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
         h.removeCallbacks(castTick);
         h.removeCallbacks(castScreenIdle);
+        h.removeCallbacks(tvOverlayWatch);
         restorePanelIfSoftOff("stopCasting");
         releaseCastWakeLock();
         panel.setVisibility(View.GONE);
@@ -1504,6 +1553,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void updatePreviewPaused() {
         boolean overlay = panel.getVisibility() == View.VISIBLE;
         if (mirror != null) mirror.setPreviewInterval(overlay ? 6 : 1);
+        syncTvOverlay(false);
     }
 
     final AppPanel.Listener panelListener = new AppPanel.Listener() {
@@ -1512,9 +1562,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             panel.setVisibility(View.GONE);
             // 若从原生App的任务浮层临时接管中直接切到目标任务：先归还临时接管；若目标是pointer路由，下方enterAppRoute会重新取得pointer所有权。
             Bridge.send("overlay_capture off");
-            updatePreviewPaused();
             remoteTileOkHeld = false;
-            vdThirdPartyForeground = true;
+            vdThirdPartyForeground = true; // 必须先置前台标记，下面更新预览/电视镜像时 Dock 才能立即隐藏，不能闪回桌面态
+            updatePreviewPaused();
             if (DeskActivity.current != null && DeskActivity.current.desk != null) DeskActivity.current.desk.remoteHide();
             chrome.hideRemoteFocus();
             enterAppRoute(item.pkg, item.cls, item.label, "drawer_or_task_switch");
@@ -2002,6 +2052,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(castTick);
         h.removeCallbacks(homeTick);
         h.removeCallbacks(castScreenIdle);
+        h.removeCallbacks(tvOverlayWatch);
         restorePanelIfSoftOff("onDestroy");
         releaseCastWakeLock();
         try {
@@ -2094,8 +2145,37 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     // ---------------- 电视端 Presentation ----------------
+    /**
+     * 电视输出专用只读覆盖层：画在 Mirror 的 SurfaceView 之上，只调用 CastChrome 的纯绘制方法。
+     * 不接收触摸/焦点，不复制任何业务状态；纯桌面才画悬浮 Dock，退出确认模态单独可见。
+     */
+    class TvDockOverlay extends View {
+        TvDockOverlay(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClickable(false);
+            setFocusable(false);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            TvPresentation p = tvPres;
+            if (p == null || p.overlay != this || !casting || softScreenOff || chrome == null) return;
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (chrome.isExitConfirmVisible()) {
+                chrome.drawTvExitConfirm(canvas, w, h);
+                return;
+            }
+            if (computeTvOverlayMode() != 1) return;
+            chrome.drawTvDock(canvas, w, h);
+        }
+    }
+
     class TvPresentation extends Presentation {
         SurfaceView sv;
+        TvDockOverlay overlay;
 
         TvPresentation(Context outer, Display d) {
             super(outer, d);
@@ -2108,6 +2188,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             r.setBackgroundColor(Color.rgb(10, 12, 16));
             sv = new SurfaceView(getContext());
             r.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+            overlay = new TvDockOverlay(getContext());
+            r.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
             setContentView(r);
             Window w = getWindow();
             w.setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN

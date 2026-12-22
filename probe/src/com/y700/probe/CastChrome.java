@@ -22,7 +22,7 @@ import java.util.Locale;
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
  *      右侧：翻转界面 / 立即息屏 / 断开（90/82/88×78）；触控板与恒亮无意义的“直接触控”入口均已移除
- * 电视端不经过本 View，保持纯 16:9 满屏。
+ * 电视端不复用宿主触摸实例；仅纯桌面时由 TvDockOverlay 调用只读 drawTvDock 镜像到底部，其余时候保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
     public interface Listener {
@@ -91,6 +91,20 @@ public class CastChrome extends View {
 
     public void setListener(Listener l) {
         listener = l;
+    }
+
+    /** 电视端 Dock 只读镜像：宿主底栏任何状态/按压/焦点重绘时，同步让 Presentation 覆盖层重绘。 */
+    Runnable tvInvalidator;
+
+    public void setTvInvalidator(Runnable r) {
+        tvInvalidator = r;
+    }
+
+    @Override
+    public void invalidate() {
+        super.invalidate();
+        Runnable r = tvInvalidator;
+        if (r != null) r.run();
     }
 
     static boolean changed(String a, String b) {
@@ -577,6 +591,133 @@ public class CastChrome extends View {
         }
         c.drawText(memStr, cx + cw, valY, valR);
         bar(c, cx, barY, cw, memPct, memTotal > 0 ? U.loadColor(memPct) : JADE);
+    }
+
+    // ---------------- 电视端只读 Dock 镜像（仅纯桌面由 MainActivity 调用） ----------------
+    /** 把1920×1080设计坐标等比适配到电视实际分辨率。只绘制，不读触摸、不消费任何按键。 */
+    private boolean tvCanvasBegin(Canvas c, int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        float k = Math.min(w / 1920f, h / 1080f);
+        c.save();
+        c.translate((w - 1920f * k) / 2f, (h - 1080f * k) / 2f);
+        c.scale(k, k);
+        return true;
+    }
+
+    private void tvButton(Canvas c, RectF r, String label, int icon, int handler, boolean warm) {
+        boolean press = pressed == handler;
+        int fill, outline, fg, labelColor;
+        if (warm) {
+            fill = press ? 0x33FF7A76 : 0x1CFF7A76;
+            outline = press ? 0x66FF7A76 : 0x47FF7A76;
+            fg = press ? 0xFFFFC1BC : DANGER_TEXT;
+            labelColor = fg;
+        } else {
+            fill = press ? 0x264ADEA8 : 0x14E4FFF5;
+            outline = press ? 0x804ADEA8 : 0x26E4FFF5;
+            fg = press ? JADE_SOFT : 0xFFDDE9E3;
+            labelColor = press ? 0xFFEDF5F0 : TEXT2;
+        }
+        float rad = 19f;
+        U.rr(c, r.left, r.top, r.width(), r.height(), rad, U.fill(fill));
+        U.rr(c, r.left, r.top, r.width(), r.height(), rad, U.stroke(outline, 1.2f));
+        float cx = r.centerX(), iy = r.top + 34f;
+        switch (icon) {
+            case 0: U.iconBack(c, cx, iy, 30f, fg); break;
+            case 1: U.iconHome(c, cx, iy, 30f, fg); break;
+            case 2: U.iconRecents(c, cx, iy, 30f, fg); break;
+            case 3: U.iconApps(c, cx, iy, 30f, fg); break;
+            case 4: U.iconRotate(c, cx, iy, 30f, fg); break;
+            case 5: U.iconSleep(c, cx, iy, 30f, fg); break;
+            default: U.iconPower(c, cx, iy, 30f, fg); break;
+        }
+        TextPaint lt = U.text(18f, labelColor, press ? U.BOLD : U.MED);
+        lt.setTextAlign(Paint.Align.CENTER);
+        c.drawText(label, cx, r.top + 81f, lt);
+    }
+
+    /** 与平板底栏完全同一组字段：pressed / remoteFocusVisible / remoteFocus / remoteOkHeld / 实时遥测。 */
+    private void drawTvRemoteFocus(Canvas c, RectF r, int handler) {
+        if (!remoteFocusVisible || remoteFocus != handler) return;
+        float e = remoteOkHeld ? 3f : 5f;
+        int accent = handler == 6 ? 0xFFFF7A76 : JADE;
+        Paint glow = U.stroke((remoteOkHeld ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), remoteOkHeld ? 10f : 8f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 19f + e, glow);
+        if (remoteOkHeld) {
+            U.rr(c, r.left, r.top, r.width(), r.height(), 19f, U.fill(handler == 6 ? 0x55FF7A76 : 0x40FFFFFF));
+        }
+        Paint ring = U.stroke(remoteOkHeld ? 0xFFFFFFFF : 0xFFEAFFF6, remoteOkHeld ? 3.5f : 3f);
+        U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 19f + e, ring);
+    }
+
+    private void drawTvDock1920(Canvas c) {
+        // 底部渐变遮罩：只在纯桌面覆盖层中让桌面自然压暗，不进入 Mirror、不改平板预览。
+        Paint scrim = U.fill(0xFFFFFFFF);
+        scrim.setShader(new LinearGradient(0, 800f, 0, 1080f,
+                new int[]{0x00020807, 0x52020807, 0xEC020807}, new float[]{0f, 0.47f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 800f, 1920f, 1080f, scrim);
+
+        final float L = 28f, T = 938f, W = 1864f, H = 122f, R = 25f;
+        // 轻微青玉外辉 + 深墨绿悬浮胶囊。
+        U.rr(c, L - 4f, T - 4f, W + 8f, H + 8f, R + 4f, U.stroke(0x154ADEA8, 9f));
+        U.rr(c, L, T, W, H, R, U.fill(0xF40B1814));
+        U.rr(c, L + 1f, T + 1f, W - 2f, H - 2f, R - 1f, U.stroke(0x4A8DF4D1, 1.3f));
+        // 顶边一条极淡高光，模拟玻璃边缘。
+        c.drawRect(L + 34f, T + 2f, L + W - 34f, T + 2.7f, U.fill(0x20DCFFF1));
+
+        final float bt = 952f, bh = 94f;
+        RectF[] tr = new RectF[7];
+        for (int i = 0; i < 4; i++) {
+            RectF r = new RectF(46f + i * 116f, bt, 46f + i * 116f + 108f, bt + bh);
+            tr[i] = r;
+            tvButton(c, r, navLabels[i], i, i, false);
+        }
+        float[] rw = {108f, 100f, 106f};
+        String[] rl = {"翻转界面", "立即息屏", "断开"};
+        for (int i = 0; i < 3; i++) {
+            float x = 1544f + (i == 0 ? 0f : (i == 1 ? 116f : 224f));
+            RectF r = new RectF(x, bt, x + rw[i], bt + bh);
+            tr[4 + i] = r;
+            tvButton(c, r, rl[i], 4 + i, i == 0 ? 7 : (i == 1 ? 8 : 6), i == 2);
+        }
+
+        // 中部直接复用平板遥测绘制：同一个输出/帧率/渲染/GPU/CPU/内存/旁路充电状态，等比铺在左右按钮之间。
+        c.save();
+        float ms = 990f / 852f;
+        c.translate(530f - 424f * ms, 949f - 910f * ms);
+        c.scale(ms, ms);
+        drawMetrics(c);
+        c.restore();
+
+        for (int i = 0; i < 4; i++) drawTvRemoteFocus(c, tr[i], i);
+        drawTvRemoteFocus(c, tr[4], 7);
+        drawTvRemoteFocus(c, tr[5], 8);
+        drawTvRemoteFocus(c, tr[6], 6);
+    }
+
+    /** 电视端只读 Dock 正常桌面态。 */
+    public void drawTvDock(Canvas c, int w, int h) {
+        if (!tvCanvasBegin(c, w, h)) return;
+        try {
+            drawTvDock1920(c);
+        } finally {
+            c.restore();
+        }
+    }
+
+    /** 退出投送确认是宿主模态：电视同步显示，沿用同一焦点/按住高亮状态。 */
+    public void drawTvExitConfirm(Canvas c, int w, int h) {
+        if (!tvCanvasBegin(c, w, h)) return;
+        try {
+            c.save();
+            float k = 1.25f;
+            c.translate(960f - 800f * k, 540f - 490f * k);
+            c.scale(k, k);
+            drawExitConfirm(c);
+            c.restore();
+        } finally {
+            c.restore();
+        }
     }
 
     int hit(float x, float y) {
