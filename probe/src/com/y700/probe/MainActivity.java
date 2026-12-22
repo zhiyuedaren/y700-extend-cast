@@ -440,6 +440,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         // 退出投屏确认框：无论之前 owner 是图标、底栏还是 App 前台，都先交给宿主模态框。
         if (chrome.isExitConfirmVisible()) return chrome.handleExitConfirmKey(ev);
+        // VD 桌面的“移除快捷方式”二次确认：遥控打开或手指长按打开，都走同一个模态框。
+        DeskActivity dd = DeskActivity.current;
+        if (dd != null && dd.desk != null && dd.desk.dialogOpen) return dd.desk.handleRemoveDialogKey(ev);
         if (remoteOwner == OWNER_APP) return forwardKeyToVd(ev);
         if (remoteOwner == OWNER_TILE) return handleTileRemoteKey(ev);
         if (remoteOwner == OWNER_CHROME) return handleChromeRemoteKey(ev);
@@ -455,10 +458,31 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int dir = HomeView.directionOf(code);
         if (dir >= 0) {
             if (action == KeyEvent.ACTION_DOWN && !remoteTileOkHeld) {
-                if (dir == HomeView.DIR_LEFT) d.desk.remoteMove(-1);
-                else if (dir == HomeView.DIR_RIGHT) d.desk.remoteMove(1);
-                else if (dir == HomeView.DIR_UP) d.desk.remoteReveal();
-                else if (dir == HomeView.DIR_DOWN) {
+                if (d.desk.remoteManage) {
+                    // 整理首页按钮：左右/上不动；下有图标回上次图标，空桌面回底栏应用。
+                    if (dir == HomeView.DIR_DOWN) {
+                        d.desk.remoteFocusManage(false);
+                        if (d.desk.remoteTileCount() > 0) {
+                            d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                            Log.i("Y700Nav", "manage down -> tile " + d.desk.remoteTile);
+                        } else {
+                            d.desk.remoteHide();
+                            setRemoteOwner(OWNER_CHROME, "manage down empty");
+                            chrome.showRemoteFocus(3);
+                        }
+                    }
+                } else if (d.desk.editMode) {
+                    // 整理模式：只在一排图标间循环移动并自动滚动；点击任意图标由 OK 走移除确认。
+                    if (dir == HomeView.DIR_LEFT) d.desk.remoteMove(-1);
+                    else if (dir == HomeView.DIR_RIGHT) d.desk.remoteMove(1);
+                } else if (dir == HomeView.DIR_LEFT) {
+                    d.desk.remoteMove(-1);
+                } else if (dir == HomeView.DIR_RIGHT) {
+                    d.desk.remoteMove(1);
+                } else if (dir == HomeView.DIR_UP) {
+                    d.desk.remoteFocusManage(true);
+                    Log.i("Y700Nav", "tile up -> manage button");
+                } else if (dir == HomeView.DIR_DOWN) {
                     if (d.desk.remoteTileCount() > 0) {
                         remoteTileOkHeld = false;
                         d.desk.remoteHide();
@@ -473,16 +497,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (action == KeyEvent.ACTION_DOWN) {
                 if (ev.getRepeatCount() == 0 && !remoteTileOkHeld) {
                     remoteTileOkHeld = true;
-                    d.desk.remoteSetPressed(true);
-                    Log.i("Y700Nav", "tile OK down index=" + d.desk.remoteTile);
+                    d.desk.remoteSetOkPressed(true);
+                    Log.i("Y700Nav", "OK down -> " + (d.desk.remoteManage ? "manage" : (d.desk.editMode ? "edit tile " : "tile ") + d.desk.remoteTile));
                 }
                 return true;
             }
             if (action == KeyEvent.ACTION_UP) {
                 if (remoteTileOkHeld) {
                     remoteTileOkHeld = false;
-                    d.desk.remoteSetPressed(false);
-                    d.desk.remoteLaunchFocused();
+                    d.desk.remoteSetOkPressed(false);
+                    d.desk.remoteActivateCurrent();
                 }
                 return true;
             }
@@ -490,10 +514,27 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         if (code == KeyEvent.KEYCODE_BACK) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-                // 第二屏：焦点在桌面图标时，Back 把遥控焦点交给宿主底栏（锚点“应用”）。
-                d.desk.remoteHide();
-                chrome.showRemoteFocus(3);
-                setRemoteOwner(OWNER_CHROME, "back from tile -> apps");
+                if (d.desk.editMode) {
+                    // 整理模式 Back：退出整理，回正常桌面图标焦点；不提示退出投屏。
+                    remoteTileOkHeld = false;
+                    d.desk.remoteExitEditMode();
+                    Log.i("Y700Nav", "Back in edit mode -> normal desktop");
+                } else if (d.desk.remoteManage) {
+                    d.desk.remoteFocusManage(false);
+                    if (d.desk.remoteTileCount() > 0) {
+                        d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                        Log.i("Y700Nav", "Back on manage -> tile " + d.desk.remoteTile);
+                    } else {
+                        d.desk.remoteHide();
+                        setRemoteOwner(OWNER_CHROME, "back on manage empty");
+                        chrome.showRemoteFocus(3);
+                    }
+                } else {
+                    // 第二屏正常图标：Back 把遥控焦点交给宿主底栏（锚点“应用”）。
+                    d.desk.remoteHide();
+                    chrome.showRemoteFocus(3);
+                    setRemoteOwner(OWNER_CHROME, "back from tile -> apps");
+                }
             }
             return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
@@ -525,6 +566,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     chrome.hideRemoteFocus();
                     setRemoteOwner(OWNER_TILE, "chrome up");
                     d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                } else if (d != null && d.desk != null && d.desk.remoteTileLoaded()) {
+                    // 空桌面：底座底栏 Up → VD 顶部“整理首页”；按 OK 只提示没有图标，不进入整理。
+                    chrome.hideRemoteFocus();
+                    d.desk.remoteFocusManage(true);
+                    setRemoteOwner(OWNER_TILE, "chrome up -> manage empty");
                 } else {
                     chrome.showRemoteFocus(chrome.remoteFocusHandler());
                 }
@@ -595,8 +641,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (remoteOwner == OWNER_STARTING || remoteOwner == OWNER_RETURNING || remoteOwner == OWNER_APP) {
             enterBaseRemote(d, "desk ready");
         } else if (remoteOwner == OWNER_TILE) {
-            d.desk.remoteSetFocus(d.desk.remoteTile, true);
-            chrome.hideRemoteFocus();
+            if (d.desk.remoteTileCount() > 0) {
+                d.desk.remoteSetFocus(d.desk.remoteTile, true);
+                chrome.hideRemoteFocus();
+            } else {
+                // 整理模式移除最后一个图标：自动退出整理，正常空桌面回到底栏“应用”。
+                enterBaseRemote(d, "desk ready no tiles after change");
+            }
         }
     }
 

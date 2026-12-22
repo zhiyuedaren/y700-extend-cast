@@ -79,6 +79,11 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         if (m != null) m.onDeskFingerDown(this, tileIndex);
     }
 
+    void notifyNoTiles() {
+        MainActivity m = MainActivity.current;
+        if (m != null) m.toast("没有图标，无法整理");
+    }
+
     @Override protected void onDestroy() {
         DeskPins.removeListener(this);
         VdGuard.detach(this);
@@ -142,6 +147,11 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         boolean remoteVisible = false;
         boolean remotePressed = false;
         int remoteTile = 0;
+        boolean remoteManage = false;       // 正常桌面：遥控焦点在顶部“整理首页”
+        boolean remoteManagePressed = false;
+        int dialogRemoteFocus = 1;           // 移除确认：1=取消保留（安全默认），2=移除快捷方式
+        boolean dialogRemoteVisible = false; // 手指长按打开时无遥控环；遥控打开/按方向键后显示
+        boolean dialogRemotePressed = false;
 
         final int[] cA = {0xFF3B2230, 0xFF16304D, 0xFF3B2D19, 0xFF173528, 0xFF2A2345, 0xFF3A2630};
         final int[] cB = {0xFF21171F, 0xFF122236, 0xFF242018, 0xFF12261F, 0xFF1C1930, 0xFF21171D};
@@ -164,6 +174,15 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 h.post(() -> {
                     tiles.clear(); tiles.addAll(out); loaded = true;
                     if (remoteTile >= tiles.size()) remoteTile = Math.max(0, tiles.size() - 1);
+                    if (tiles.isEmpty() && editMode) {
+                        // 最后一个图标移除后自动退出整理，空桌面回正常底座状态。
+                        editMode = false;
+                        remoteManage = false;
+                        remoteManagePressed = false;
+                        remoteVisible = false;
+                        remotePressed = false;
+                        android.util.Log.i(RTAG, "last tile removed -> leave edit mode");
+                    }
                     if (remoteVisible) scrollToRemoteTile();
                     android.util.Log.i("Y700Desk", "tiles=" + tiles.size());
                     invalidate();
@@ -187,6 +206,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         }
 
         void remoteSetFocus(int index, boolean visible) {
+            remoteManage = false;
+            remoteManagePressed = false;
             int n = tiles.size();
             if (n <= 0) { remoteVisible = false; remotePressed = false; invalidate(); return; }
             remoteTile = Math.max(0, Math.min(n - 1, index));
@@ -201,6 +222,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             int n = tiles.size();
             if (n <= 0) return;
             // 环形单行：末个右移回首，首个左移回末；12个可一直按左右循环推进。
+            remoteManage = false;
+            remoteManagePressed = false;
             remoteTile = (remoteTile + delta % n + n) % n;
             remoteVisible = true;
             remotePressed = false;
@@ -216,11 +239,147 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         }
 
         void remoteHide() {
-            if (!remoteVisible && !remotePressed) return;
+            if (!remoteVisible && !remotePressed && !remoteManage && !remoteManagePressed && !dialogRemoteVisible) return;
+            remoteVisible = false;
+            remotePressed = false;
+            remoteManage = false;
+            remoteManagePressed = false;
+            dialogRemoteVisible = false;
+            dialogRemotePressed = false;
+            invalidate();
+            android.util.Log.i(RTAG, "remote focus OFF");
+        }
+
+        /** 正常桌面：焦点移到顶部“整理首页”（空桌面也允许聚焦，按OK只提示不可整理）。 */
+        void remoteFocusManage(boolean visible) {
+            remoteManage = visible;
+            remoteManagePressed = false;
             remoteVisible = false;
             remotePressed = false;
             invalidate();
-            android.util.Log.i(RTAG, "remote focus OFF");
+            if (visible) android.util.Log.i(RTAG, "focus manage button (tiles=" + tiles.size() + ")");
+        }
+
+        void remoteSetManagePressed(boolean down) {
+            remoteManagePressed = down;
+            if (down) remoteManage = true;
+            invalidate();
+        }
+
+        /** 遥控 OK：按当前逻辑焦点统一分派——整理按钮 / 普通图标启动 / 整理模式图标移除确认。 */
+        boolean remoteActivateFocused() {
+            if (remoteManage) {
+                remoteManagePressed = false;
+                if (tiles.isEmpty()) {
+                    invalidate();
+                    android.util.Log.i(RTAG, "manage OK refused: no tiles");
+                    if (ctx instanceof DeskActivity) ((DeskActivity) ctx).notifyNoTiles();
+                    return false;
+                }
+                remoteManage = false;
+                editMode = true;
+                remoteVisible = true;
+                remotePressed = false;
+                dialogRemoteVisible = false;
+                dialogRemotePressed = false;
+                scrollToRemoteTile();
+                invalidate();
+                android.util.Log.i(RTAG, "enter edit mode by remote manage OK tile=" + remoteTile + "/" + tiles.size());
+                return true;
+            }
+            return false;
+        }
+
+        boolean remoteActivateCurrent() {
+            if (remoteManage) return remoteActivateFocused();
+            int n = tiles.size();
+            if (remoteTile < 0 || remoteTile >= n) return false;
+            Tile t = tiles.get(remoteTile);
+            remotePressed = false;
+            if (editMode) {
+                openConfirmRemote(t);
+                return true;
+            }
+            return remoteLaunchFocused();
+        }
+
+        void remoteSetOkPressed(boolean down) {
+            if (remoteManage) remoteSetManagePressed(down);
+            else remoteSetPressed(down);
+        }
+
+        /** 遥控 Back：整理模式只退出整理回正常桌面；普通图标/管理按钮的返回由 MainActivity 统一路由。 */
+        boolean remoteExitEditMode() {
+            if (!editMode) return false;
+            editMode = false;
+            remoteManage = false;
+            remoteManagePressed = false;
+            remotePressed = false;
+            remoteVisible = !tiles.isEmpty();
+            scrollToRemoteTile();
+            invalidate();
+            android.util.Log.i(RTAG, "exit edit mode by remote Back -> normal desktop tile=" + remoteTile + "/" + tiles.size());
+            return true;
+        }
+
+        void openConfirmRemote(Tile t) {
+            if (t == null) return;
+            openConfirm(t);
+            dialogRemoteVisible = true;
+            dialogRemoteFocus = 1;
+            dialogRemotePressed = false;
+            invalidate();
+            android.util.Log.i(RTAG, "remove confirm OPEN by remote tile=" + remoteTile + " label=" + t.label + " default=cancel");
+        }
+
+        /** 移除确认框遥控：←/→在取消/移除间移动，OK按下加亮抬手执行，Back等同取消。 */
+        boolean handleRemoveDialogKey(KeyEvent ev) {
+            if (!dialogOpen) return false;
+            int code = ev.getKeyCode(), action = ev.getAction();
+            if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                    || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+            boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+            if (ok) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (ev.getRepeatCount() == 0 && !dialogRemotePressed) {
+                        dialogRemoteVisible = true;
+                        dialogRemotePressed = true;
+                        invalidate();
+                        android.util.Log.i(RTAG, "remove confirm OK down focus=" + (dialogRemoteFocus == 1 ? "cancel" : "remove"));
+                    }
+                } else if (action == KeyEvent.ACTION_UP && dialogRemotePressed) {
+                    dialogRemotePressed = false;
+                    int choice = dialogRemoteFocus;
+                    invalidate();
+                    android.util.Log.i(RTAG, "remove confirm OK activate=" + (choice == 1 ? "cancel" : "remove"));
+                    if (choice == 1) {
+                        dialogOpen = false; pendingRemove = null; dialogRemoteVisible = false; invalidate();
+                    } else {
+                        removeConfirmed();
+                    }
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                    dialogOpen = false; pendingRemove = null; dialogRemoteVisible = false; dialogRemotePressed = false; invalidate();
+                    android.util.Log.i(RTAG, "remove confirm CANCEL by back");
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (action == KeyEvent.ACTION_DOWN && !dialogRemotePressed) {
+                    int next = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 2 : 1;
+                    dialogRemoteVisible = true;
+                    if (next != dialogRemoteFocus) {
+                        dialogRemoteFocus = next;
+                        invalidate();
+                        android.util.Log.i(RTAG, "remove confirm focus=" + (next == 1 ? "cancel" : "remove"));
+                    }
+                }
+            }
+            return true;
         }
 
         boolean remoteReveal() {
@@ -247,13 +406,28 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         }
 
         private void drawRemoteTileFocus(Canvas c) {
-            if (!remoteVisible || editMode || dialogOpen || remoteTile < 0 || remoteTile >= tiles.size()) return;
+            if (dialogOpen) return;
+            if (remoteManage && !editMode) {
+                // 正常桌面：顶部“整理首页”遥控焦点，青玉光晕 + 白色外环。
+                RectF m = rManage;
+                if (m.isEmpty()) return;
+                float e = remoteManagePressed ? 3f : 5f;
+                Paint glow = U.stroke(remoteManagePressed ? 0x994ADEA8 : 0x554ADEA8, remoteManagePressed ? 10f : 8f);
+                U.rr(c, m.left - e, m.top - e, m.width() + 2f * e, m.height() + 2f * e, 14f + e, glow);
+                if (remoteManagePressed) U.rr(c, m.left, m.top, m.width(), m.height(), 14f, U.fill(0x40FFFFFF));
+                Paint ring = U.stroke(remoteManagePressed ? 0xFFFFFFFF : 0xFFEAFFF6, remoteManagePressed ? 3.5f : 3f);
+                U.rr(c, m.left - e, m.top - e, m.width() + 2f * e, m.height() + 2f * e, 14f + e, ring);
+                return;
+            }
+            if (!remoteVisible || remoteTile < 0 || remoteTile >= tiles.size()) return;
             Tile t = tiles.get(remoteTile);
             RectF r = t.rect;
+            // 正常图标：青玉光晕；整理模式：珊瑚红警示光晕。两者外圈都为醒目的白色焦点。
+            int accent = editMode ? 0xFFFF7A76 : 0xFF4ADEA8;
             float e = remotePressed ? 3f : 6f;
-            Paint glow = U.stroke(remotePressed ? 0x994ADEA8 : 0x554ADEA8, remotePressed ? 10f : 8f);
+            Paint glow = U.stroke((remotePressed ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), remotePressed ? 10f : 8f);
             U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 30f + e, glow);
-            if (remotePressed) U.rr(c, r.left, r.top, r.width(), r.height(), 30f, U.fill(0x40FFFFFF));
+            if (remotePressed) U.rr(c, r.left, r.top, r.width(), r.height(), 30f, U.fill(editMode ? 0x40FFE1DD : 0x40FFFFFF));
             Paint ring = U.stroke(remotePressed ? 0xFFFFFFFF : 0xFFEAFFF6, remotePressed ? 3.5f : 3f);
             U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 30f + e, ring);
         }
@@ -454,6 +628,17 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             U.iconPin(c, startX + 9, rDialogConfirm.centerY(), 18, 0xFF2E1B04);
             c.drawText(label, startX + 26, rDialogConfirm.centerY() + 5.5f, cf);
             cb.setTextAlign(Paint.Align.LEFT);
+            if (dialogRemoteVisible) {
+                RectF r = dialogRemoteFocus == 2 ? rDialogConfirm : rDialogCancel;
+                boolean confirm = dialogRemoteFocus == 2;
+                float e = dialogRemotePressed ? 3f : 5f;
+                int accent = confirm ? 0xFFF2B866 : 0xFF4ADEA8;
+                Paint glow = U.stroke((dialogRemotePressed ? 0x99 : 0x55) << 24 | (accent & 0x00FFFFFF), dialogRemotePressed ? 10f : 8f);
+                U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 17f + e, glow);
+                if (dialogRemotePressed) U.rr(c, r.left, r.top, r.width(), r.height(), 17f, U.fill(confirm ? 0x40FFFFFF : 0x40FFFFFF));
+                Paint ring = U.stroke(dialogRemotePressed ? 0xFFFFFFFF : 0xFFEAFFF6, dialogRemotePressed ? 3.5f : 3f);
+                U.rr(c, r.left - e, r.top - e, r.width() + 2f * e, r.height() + 2f * e, 17f + e, ring);
+            }
         }
 
         String ellipsize(String s, TextPaint p, float max) {
@@ -487,6 +672,7 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         void removeConfirmed() {
             Tile t = pendingRemove;
             dialogOpen = false; pendingRemove = null;
+            dialogRemoteVisible = false; dialogRemotePressed = false;
             if (t != null) {
                 boolean removed = DeskPins.setPinned(ctx, t.pkg, t.cls, t.label, false);
                 if (removed) {
@@ -513,8 +699,11 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             if (act == MotionEvent.ACTION_DOWN) {
                 moved = false; longPressed = false; downUndo = false; dialogBtnDown = 0;
                 downX = x; downY = y; downT = ev.getEventTime(); downScroll = scrollX; pressed = null;
-                if (remoteVisible || remotePressed) {
-                    remoteVisible = false; remotePressed = false; invalidate();
+                if (remoteVisible || remotePressed || remoteManage || remoteManagePressed || dialogRemoteVisible || dialogRemotePressed) {
+                    remoteVisible = false; remotePressed = false;
+                    remoteManage = false; remoteManagePressed = false;
+                    dialogRemoteVisible = false; dialogRemotePressed = false;
+                    invalidate();
                     android.util.Log.i(RTAG, "input mode=touch remote ring OFF");
                 }
                 if (dialogOpen) {
@@ -564,15 +753,33 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
                 }
                 if (longPressed) { pressed = null; return true; }
                 if (rManage.contains(x, y) && !moved) {
-                    editMode = !editMode;
-                    invalidate();
+                    if (!editMode) {
+                        if (tiles.isEmpty()) {
+                            android.util.Log.i(RTAG, "manage refused: no tiles");
+                            if (ctx instanceof DeskActivity) ((DeskActivity) ctx).notifyNoTiles();
+                            return true;
+                        }
+                        editMode = true;
+                        remoteManage = false; remoteManagePressed = false;
+                        remoteVisible = false; remotePressed = false;
+                        android.util.Log.i(RTAG, "enter edit mode by touch manage");
+                        invalidate();
+                    } else {
+                        editMode = false;
+                        remoteManage = false; remoteManagePressed = false;
+                        remoteVisible = false; remotePressed = false;
+                        android.util.Log.i(RTAG, "exit edit mode by touch done");
+                        invalidate();
+                    }
                     return true;
                 }
                 Tile t = pressed; pressed = null;
                 if (moved) return true;
                 if (t != null) {
-                    if (editMode && x > t.rect.right - 62 && y < t.rect.top + 64) {
+                    if (editMode) {
+                        // 与遥控统一：整理模式下点击图标任意位置（含右上角 X）都进入同一个二次确认移除框。
                         openConfirm(t);
+                        android.util.Log.i(RTAG, "edit mode touch ask remove label=" + t.label);
                     } else if (t.rect.contains(x, y)) {
                         Recents.add(ctx, t.pkg, t.cls, t.label);
                         Bridge.send("am -n " + t.pkg + "/" + t.cls);
