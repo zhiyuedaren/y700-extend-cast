@@ -674,7 +674,7 @@ final class PointerController {
             }
             return true;
         }
-        if (code == 139) return handleMenu(value);
+        if (code == 139 || code == 127) return handleMenu(value); // KEY_MENU / 实际小米遥控器菜单键 KEY_COMPOSE(127)
         if (code == 115) { if (value == 1) Bridge.send("key 24 0"); return true; }
         if (code == 114) { if (value == 1) Bridge.send("key 25 0"); return true; }
         if (code == 113) { if (value == 1) Bridge.send("key 164 0"); return true; }

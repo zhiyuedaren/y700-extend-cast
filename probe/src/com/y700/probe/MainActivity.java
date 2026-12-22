@@ -129,7 +129,15 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     // pointer 模式下守护独占抓取遥控器后回传的原始按键：只交给当前指针路由消费。
     final BroadcastReceiver remoteKeyReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (intent == null || !"com.y700.probe.REMOTE_KEY".equals(intent.getAction())) return;
+            if (intent == null) return;
+            String action = intent.getAction();
+            if ("com.y700.probe.REMOTE_MENU".equals(action)) {
+                if (!casting || (pointer != null && pointer.active)) return;
+                int value = intent.getIntExtra("value", -1);
+                handleRawRemoteMenu(value);
+                return;
+            }
+            if (!"com.y700.probe.REMOTE_KEY".equals(action)) return;
             if (!casting || pointer == null) return;
             AppInputRouter.Route r = AppInputRouter.active();
             if (r == null || r.mode != AppInputRouter.MODE_POINTER) return;
@@ -363,6 +371,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         try {
             IntentFilter kf = new IntentFilter("com.y700.probe.REMOTE_KEY");
+            kf.addAction("com.y700.probe.REMOTE_MENU");
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(remoteKeyReceiver, kf, Context.RECEIVER_EXPORTED);
             else registerReceiver(remoteKeyReceiver, kf);
         } catch (Throwable t) {
@@ -556,6 +565,30 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             openTasksFromMenu();
         }
     };
+
+    /** 原生/未配置模式下，root守护旁路监听的实体菜单键（KEY_COMPOSE127/KEY_MENU139）走同一套短按/长按判定。 */
+    void handleRawRemoteMenu(int value) {
+        if (!casting) return;
+        if (value == 1) {
+            if (!menuHeld) {
+                menuHeld = true; menuLongFired = false; menuMetaState = 0;
+                h.removeCallbacks(menuLongTask);
+                h.postDelayed(menuLongTask, MENU_LONG_MS);
+                Log.i("Y700Nav", "raw MENU down buffered owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            }
+        } else if (value == 0) {
+            if (!menuHeld) return;
+            h.removeCallbacks(menuLongTask);
+            menuHeld = false;
+            if (menuLongFired) {
+                menuLongFired = false;
+                Log.i("Y700Nav", "raw MENU up consumed after long press (no app menu)");
+                return;
+            }
+            Log.i("Y700Nav", "raw MENU short press -> app own menu owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            if (vdThirdPartyForeground || remoteOwner == OWNER_APP) Bridge.send("key " + KeyEvent.KEYCODE_MENU + " " + menuMetaState);
+        }
+    }
 
     /** 接管第二屏全部 MENU 键：先本地缓冲，短按只给前台 App 自己的菜单，长按只打开运行中。 */
     boolean handleMenuKey(KeyEvent ev) {

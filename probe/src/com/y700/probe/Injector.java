@@ -273,6 +273,15 @@ public class Injector {
             broadcastRemote(k);
             if (value == 1) log("remote raw KEY code=" + code + " down node=" + path + " -> REMOTE_KEY");
         }
+        // 实体菜单键在这把遥控器上实际是 KEY_COMPOSE(127) scan0x65；部分遥控器也可能是 KEY_MENU(139)。
+        // pointer 模式由 REMOTE_KEY 交给 PointerController 统一计时；原生/未配置模式在此旁路广播给宿主做全局长按判定。
+        if (!grabbed && (code == 127 || code == 139) && (value == 0 || value == 1 || value == 2)) {
+            android.content.Intent m = new android.content.Intent("com.y700.probe.REMOTE_MENU");
+            m.putExtra("code", code);
+            m.putExtra("value", value);
+            broadcastRemote(m);
+            if (value == 1) log("remote HID menu raw code=" + code + " node=" + path + " -> broadcast REMOTE_MENU");
+        }
         if (value == 1 && (code == 102 || code == 172)) {
             long now = SystemClock.uptimeMillis();
             if (now - lastRemoteHomeRawUptime < 250L) return;
