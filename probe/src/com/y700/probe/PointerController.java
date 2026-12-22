@@ -35,6 +35,15 @@ final class PointerController {
     // 普通指针平滑跟随：方向键只移动目标点，显示位置约60Hz插值追上目标，点击/拖动前先落点。
     static final long POINTER_TICK_MS = 16L;
     static final float POINTER_FOLLOW = 0.48f;
+    // 横向电影栏用合成触摸：原生ViewPager会对横向滚轮响应并切Tab；触摸拖动只由指针所在横向RecyclerView消费。
+    static final long HZ_TICK_MS = 16L;
+    static final float HZ_START_SPEED = 650f;   // px/s
+    static final float HZ_ACC = 2800f;          // px/s^2
+    static final float HZ_MAX_SPEED = 3650f;    // px/s
+    static final float HZ_ANCHOR_LOW = 0.28f;   // 向右滚：手指从右侧向左滑
+    static final float HZ_ANCHOR_HIGH = 0.72f;  // 向左滚：手指从左侧向右滑
+    static final float HZ_EDGE_LOW = 0.12f;
+    static final float HZ_EDGE_HIGH = 0.88f;
 
     final MainActivity host;
     final Listener listener;
@@ -58,6 +67,10 @@ final class PointerController {
     int scrollDir = -1;
     float scrollVel = 0f, scrollSum = 0f;
     int scrollEvents = 0;
+    boolean hzActive, hzHeld, hzRestartPending, hzTickerRunning;
+    int hzDir = -1, hzMoves = 0, hzCycles = 0;
+    long hzDownTime = 0L;
+    float hzX = 0f, hzY = 0f, hzSpeed = 0f, hzDist = 0f;
 
     PointerController(MainActivity host, Listener listener) {
         this.host = host;
@@ -81,10 +94,13 @@ final class PointerController {
         menuDown = false; menuLongFired = false;
         scrollMode = false; scrollHeld = false; scrollTickerRunning = false; voiceDown = false;
         scrollDir = -1; scrollVel = 0f; scrollSum = 0f; scrollEvents = 0;
+        hzActive = false; hzHeld = false; hzRestartPending = false; hzTickerRunning = false; hzDir = -1;
+        hzMoves = 0; hzCycles = 0; hzSpeed = 0f; hzDist = 0f;
         h.removeCallbacks(repeatTask);
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
         if (host.mirror != null) host.mirror.setPointerStyle(0);
         Log.i(TAG, "POINTER ON app=" + label + " screen=" + W + "x" + H + " start=" + x + "," + y + " step=" + step);
@@ -100,8 +116,10 @@ final class PointerController {
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
         moveAnimRunning = false;
+        abortHorizontal("pointer_off");
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
@@ -121,9 +139,11 @@ final class PointerController {
         h.removeCallbacks(okLongTask);
         h.removeCallbacks(menuLongTask);
         h.removeCallbacks(scrollTick);
+        h.removeCallbacks(hzTick);
         h.removeCallbacks(pointerAnimTick);
         moveAnimRunning = false;
         targetX = x; targetY = y;
+        abortHorizontal("overlay");
         if (dragging) {
             sendTouch(android.view.MotionEvent.ACTION_UP, dragDownTime, SystemClock.uptimeMillis());
             dragging = false;
@@ -296,8 +316,113 @@ final class PointerController {
         else enterScrollMode(source);
     }
 
+    void sendScrollTouch(int action, long downTime, long eventTime, float tx, float ty) {
+        Bridge.sendQuiet(String.format(Locale.US, "mt %d 0 %d %d 1 %.1f %.1f 0", action, downTime, eventTime, tx, ty));
+    }
+
+    void hzBeginGesture(boolean restart, String why) {
+        long now = SystemClock.uptimeMillis();
+        hzY = y;
+        hzX = hzDir == 106 ? W * HZ_ANCHOR_HIGH : W * HZ_ANCHOR_LOW;
+        hzDownTime = now;
+        sendScrollTouch(android.view.MotionEvent.ACTION_DOWN, hzDownTime, now, hzX, hzY);
+        hzActive = true;
+        Log.i(TAG, "hscroll touch DOWN dir=" + scrollDirName(hzDir) + " anchor=" + Math.round(hzX) + "," + Math.round(hzY)
+                + " speed=" + Math.round(hzSpeed) + (restart ? " restart=1" : "") + " why=" + why);
+    }
+
+    void startHorizontalHold(int dir, String why) {
+        if (!scrollMode || !active || suspended) return;
+        if (hzActive || hzRestartPending || hzTickerRunning) abortHorizontal("switch_dir");
+        hzDir = dir; hzHeld = true; hzRestartPending = false; hzTickerRunning = true;
+        hzSpeed = HZ_START_SPEED; hzDist = 0f; hzMoves = 0; hzCycles = 0;
+        hzY = y;
+        hzBeginGesture(false, why);
+        h.removeCallbacks(hzTick);
+        h.postDelayed(hzTick, HZ_TICK_MS);
+    }
+
+    void releaseHorizontalHold(int dir) {
+        if (hzDir != dir || !hzHeld) return;
+        hzHeld = false;
+        h.removeCallbacks(hzTick);
+        hzTickerRunning = false;
+        if (hzActive) {
+            long now = SystemClock.uptimeMillis();
+            if (hzDist < 32f) {
+                // 极短按键也要越过触摸滑动阈值，避免把滚动键误识别成点击卡片。
+                float sign = hzDir == 106 ? -1f : 1f;
+                hzX += sign * (32f - hzDist);
+                hzDist = 32f;
+                hzMoves++;
+                sendScrollTouch(android.view.MotionEvent.ACTION_MOVE, hzDownTime, now, hzX, hzY);
+            }
+            sendScrollTouch(android.view.MotionEvent.ACTION_UP, hzDownTime, SystemClock.uptimeMillis(), hzX, hzY);
+            Log.i(TAG, "hscroll release -> native fling dir=" + scrollDirName(hzDir) + " speed=" + Math.round(hzSpeed)
+                    + " moves=" + hzMoves + " dist=" + Math.round(hzDist) + " cycles=" + hzCycles);
+        } else {
+            Log.i(TAG, "hscroll release during restart gap dir=" + scrollDirName(hzDir) + " speed=" + Math.round(hzSpeed)
+                    + " dist=" + Math.round(hzDist) + " cycles=" + hzCycles);
+        }
+        hzActive = false; hzRestartPending = false; hzDir = -1;
+    }
+
+    void abortHorizontal(String why) {
+        boolean was = hzActive || hzRestartPending || hzTickerRunning;
+        h.removeCallbacks(hzTick);
+        hzTickerRunning = false; hzRestartPending = false; hzHeld = false;
+        if (hzActive) {
+            long now = SystemClock.uptimeMillis();
+            sendScrollTouch(android.view.MotionEvent.ACTION_UP, hzDownTime, now, hzX, hzY);
+            hzActive = false;
+        }
+        hzDir = -1;
+        if (was) Log.i(TAG, "hscroll stop reason=" + why + " moves=" + hzMoves + " dist=" + Math.round(hzDist) + " cycles=" + hzCycles);
+    }
+
+    final Runnable hzTick = new Runnable() {
+        @Override public void run() {
+            if (!active || suspended || !scrollMode || (!hzActive && !hzRestartPending)) {
+                hzTickerRunning = false;
+                return;
+            }
+            if (hzRestartPending) {
+                hzRestartPending = false;
+                hzBeginGesture(true, "continue_hold");
+                h.postDelayed(this, HZ_TICK_MS);
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            float dt = HZ_TICK_MS / 1000f;
+            if (hzHeld) hzSpeed = Math.min(HZ_MAX_SPEED, hzSpeed + HZ_ACC * dt);
+            float delta = hzSpeed * dt;
+            boolean right = hzDir == 106;
+            float edge = right ? W * HZ_EDGE_LOW : W * HZ_EDGE_HIGH;
+            float nx = hzX + (right ? -delta : delta);
+            boolean hit = right ? nx <= edge : nx >= edge;
+            if (hit) nx = edge;
+            hzDist += Math.abs(nx - hzX);
+            hzX = nx;
+            hzMoves++;
+            sendScrollTouch(android.view.MotionEvent.ACTION_MOVE, hzDownTime, now, hzX, hzY);
+            if (hit && hzHeld) {
+                sendScrollTouch(android.view.MotionEvent.ACTION_UP, hzDownTime, SystemClock.uptimeMillis(), hzX, hzY);
+                hzCycles++;
+                hzActive = false;
+                hzRestartPending = true;
+                if (hzCycles == 1 || hzCycles % 4 == 0) {
+                    Log.i(TAG, "hscroll swipe segment dir=" + scrollDirName(hzDir) + " cycle=" + hzCycles + " speed=" + Math.round(hzSpeed)
+                            + " moves=" + hzMoves + " dist=" + Math.round(hzDist));
+                }
+            }
+            h.postDelayed(this, HZ_TICK_MS);
+        }
+    };
+
     void stopScroll(String why) {
         boolean was = scrollTickerRunning || scrollDir >= 0;
+        boolean hzWas = hzActive || hzRestartPending || hzTickerRunning;
+        if (hzWas) abortHorizontal(why);
         h.removeCallbacks(scrollTick);
         scrollTickerRunning = false; scrollHeld = false; scrollDir = -1; scrollVel = 0f;
         if (was) Log.i(TAG, "scroll stop reason=" + why + " events=" + scrollEvents + " sum=" + String.format(Locale.US, "%.3f", scrollSum));
@@ -317,6 +442,10 @@ final class PointerController {
 
     void startScrollHold(int dir, String why) {
         if (!scrollMode || !active || suspended) return;
+        if (dir == 105 || dir == 106) {
+            startHorizontalHold(dir, why);
+            return;
+        }
         boolean restart = !scrollHeld || scrollDir != dir;
         scrollDir = dir;
         if (restart) {
@@ -334,7 +463,12 @@ final class PointerController {
     }
 
     void releaseScrollHold(int dir) {
-        if (!scrollMode || !scrollHeld || scrollDir != dir) return;
+        if (!scrollMode) return;
+        if (dir == 105 || dir == 106) {
+            releaseHorizontalHold(dir);
+            return;
+        }
+        if (!scrollHeld || scrollDir != dir) return;
         scrollHeld = false;
         Log.i(TAG, "scroll release -> inertia dir=" + scrollDirName(dir) + " v=" + String.format(Locale.US, "%.4f", scrollVel));
     }
@@ -354,19 +488,15 @@ final class PointerController {
                     return;
                 }
             }
-            // 实测横竖轴方向约定不同：AXIS_VSCROLL 负值向下/后续内容；AXIS_HSCROLL 正值向右/后续内容（网易爆米花“最近观看”实测）。
-            // 所以 Down→v负、Up→v正；Right→h正、Left→h负，保证方向键指向哪边就滚向哪边。
-            float v = 0f, hs = 0f;
-            if (scrollDir == 103) v = scrollVel;
-            else if (scrollDir == 108) v = -scrollVel;
-            else if (scrollDir == 106) hs = scrollVel;
-            else if (scrollDir == 105) hs = -scrollVel;
-            Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f %.4f", x, y, v, hs));
+            // 竖向仍用原生滚轮：AXIS_VSCROLL负值向下/后续内容，正值返回上方。
+            // 横向不走h轴滚轮：那会让网易爆米花外层ViewPager/Tab和内部电影行同时滚动；横摇由hzTick合成触摸只拖指针所在电影行。
+            float v = scrollDir == 103 ? scrollVel : -scrollVel;
+            Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.4f 0", x, y, v));
             scrollEvents++;
             scrollSum += scrollVel;
             if (scrollEvents == 1) {
                 Log.i(TAG, "scroll tick first dir=" + scrollDirName(scrollDir) + " v=" + String.format(Locale.US, "%.4f", v)
-                        + " h=" + String.format(Locale.US, "%.4f", hs) + " at=" + Math.round(x) + "," + Math.round(y) + " interval=" + SCROLL_TICK_MS + "ms");
+                        + " at=" + Math.round(x) + "," + Math.round(y) + " interval=" + SCROLL_TICK_MS + "ms");
             }
             h.postDelayed(this, SCROLL_TICK_MS);
         }
