@@ -36,6 +36,7 @@ public class HomeView extends View {
     int remoteFocus = FOCUS_START;  // 冷启动默认焦点：开始扩展投送
     int lastResFocus = -1;          // 离开分辨率组后记住上次停留档；-1 表示使用当前生效档
     boolean okHeld = false;         // OK 按下反馈；仅在抬手时执行一次
+    boolean remoteFocusVisible = true; // 输入模式：遥控按键显示白环；手指触摸隐藏白环，变为普通触摸
     boolean exitConfirmVisible = false; // 首页 Back 二次确认：默认焦点在“是，彻底关闭”
     static final int EXIT_NO = 0, EXIT_YES = 1;
     int exitConfirmFocus = EXIT_YES;
@@ -354,7 +355,7 @@ public class HomeView extends View {
                 U.text(10.5f, U.DIM2, U.SANS), rx0 + 18, noteY + 18, rw - 36, 16);
 
         if (exitConfirmVisible) drawExitConfirm(canvas);
-        else drawRemoteFocus(canvas);
+        else if (remoteFocusVisible) drawRemoteFocus(canvas);
         canvas.restore();
     }
 
@@ -599,6 +600,13 @@ public class HomeView extends View {
     public boolean handleRemoteKey(KeyEvent ev) {
         int code = ev.getKeyCode();
         int action = ev.getAction();
+        boolean remoteHandled = code == KeyEvent.KEYCODE_BACK || isOkKey(code) || directionOf(code) >= 0;
+        if (remoteHandled && !remoteFocusVisible) {
+            remoteFocusVisible = true;
+            okHeld = false;
+            invalidate();
+            Log.i(REMOTE_TAG, "input mode=remote focus ring ON");
+        }
         if (code == KeyEvent.KEYCODE_BACK) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (ev.getRepeatCount() == 0) handleHomeBack();
@@ -700,6 +708,13 @@ public class HomeView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            // 手指是普通触摸输入：隐藏遥控焦点环（不触发按钮），后续遥控按键到来再恢复。
+            if (remoteFocusVisible) {
+                remoteFocusVisible = false;
+                invalidate();
+                Log.i(REMOTE_TAG, "input mode=touch focus ring OFF");
+            }
+            okHeld = false;
             float x = (ev.getX() - offX) / s;
             float y = (ev.getY() - offY) / s;
             if (exitConfirmVisible) {
