@@ -1722,15 +1722,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
-        float hz = 60f;
-        Display ext = findExternal();
-        if (ext != null) {
-            try {
-                if (ext.getMode() != null) hz = ext.getMode().getRefreshRate();
-            } catch (Throwable ignored) { }
-        }
-        if (hz < 1f) hz = 60f;
-        String outUnit = Math.round(hz) + "Hz"; // 显示物理主输出（电视优先）的实际刷新率，不是虚拟屏设定值
+        // 输出文案跟随首屏选择的虚拟屏帧率（30/60/120），而不是电视物理刷新率
+        int vdHz = mirror != null ? mirror.requestedHz : (frameLimitHz == 30 || frameLimitHz == 120 ? frameLimitHz : 60);
+        String outUnit = vdHz + "Hz";
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         long memTotal = 0, memUsed = 0;
@@ -1743,7 +1737,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         } catch (Throwable ignored) {
         }
         chrome.setState(out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
-                Perf.bypass, memUsed, memTotal);
+                Perf.bypass, memUsed, memTotal, vdHz);
         chrome.setOnlyTvState(isOnlyTvAvailable(), onlyTvEnabled);
     }
 

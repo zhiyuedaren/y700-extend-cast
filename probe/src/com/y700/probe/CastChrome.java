@@ -52,6 +52,7 @@ public class CastChrome extends View {
     Listener listener;
     String outRes = "3840×2160";
     String outUnit = "60Hz";
+    int targetHz = 60; // 首屏选择的虚拟屏帧率（30/60/120）：决定渲染压力预算与帧率稳定判定
     float fps = 0f;
     float renderMs = 0f;
     int gpu = -1, cpu = -1;
@@ -120,11 +121,13 @@ public class CastChrome extends View {
     }
 
     public void setState(String outRes, String outUnit, float fps, float renderMs,
-                         int gpu, int cpu, int bypass, long memUsed, long memTotal) {
+                         int gpu, int cpu, int bypass, long memUsed, long memTotal, int targetHz) {
         boolean ch = this.fps != fps || this.renderMs != renderMs || this.gpu != gpu || this.cpu != cpu
-                || this.bypass != bypass || this.memUsed != memUsed || this.memTotal != memTotal;
+                || this.bypass != bypass || this.memUsed != memUsed || this.memTotal != memTotal
+                || this.targetHz != targetHz;
         if (outRes != null && changed(this.outRes, outRes)) { this.outRes = outRes; ch = true; }
         if (outUnit != null && changed(this.outUnit, outUnit)) { this.outUnit = outUnit; ch = true; }
+        this.targetHz = targetHz == 30 || targetHz == 120 ? targetHz : 60;
         this.fps = fps;
         this.renderMs = renderMs;
         this.gpu = gpu;
@@ -616,7 +619,7 @@ public class CastChrome extends View {
         final float xFps = 700f;
         c.drawText("帧率", xFps, 936f, lab);
         boolean live = fps > 0.05f;
-        boolean steady = fps >= 59.5f;
+        boolean steady = live && fps >= targetHz - 0.8f;
         String fpsStr = live ? String.format(Locale.US, "%.1f", fps) : "--";
         TextPaint fpsP = U.text(22f, steady ? JADE : TEXT, U.BOLD);
         float fx = xFps + 34f;
@@ -649,12 +652,13 @@ public class CastChrome extends View {
         valR.setTextAlign(Paint.Align.RIGHT);
         Paint sep = U.stroke(0x12FFFFFF, 1f);
 
-        // 1) 渲染耗时（16.7ms 帧预算占比）
+        // 1) 渲染耗时（按所选虚拟屏帧率的帧预算占比：30Hz=33.3ms / 60Hz=16.7ms / 120Hz=8.3ms）
+        float budgetMs = 1000f / targetHz;
         float cx = x0;
         c.drawText("渲染", cx, cy, lab);
         String renderStr = renderMs > 0f ? String.format(Locale.US, "%.1fms", renderMs) : "--";
         c.drawText(renderStr, cx + cw, valY, valR);
-        float renderPct = renderMs > 0f ? renderMs / 16.67f * 100f : 0f;
+        float renderPct = renderMs > 0f ? renderMs / budgetMs * 100f : 0f;
         bar(c, cx, barY, cw, renderPct, renderPct > 0f ? U.loadColor(renderPct) : JADE);
 
         // 2) GPU
