@@ -322,6 +322,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         current = this;
+        Diag.init(getApplicationContext());
         pointer = new PointerController(this, new PointerController.Listener() {
             @Override public void onPointerShortMenu() {
                 if (vdThirdPartyForeground || remoteOwner == OWNER_APP) Bridge.send("key " + KeyEvent.KEYCODE_MENU + " 0");
@@ -1678,6 +1679,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void run() {
             if (!casting) return;
             updateChrome();
+            Diag.event("PERF", "gpu=" + Perf.gpu + " cpu=" + Perf.cpu + " bypass=" + Perf.bypass
+                    + " fps=" + (mirror != null ? mirror.getFps() : -1f)
+                    + " renderMs=" + (mirror != null ? mirror.getRenderMs() : -1f));
             h.postDelayed(this, 1000);
         }
     };
@@ -1732,6 +1736,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     @Override
     public void onLog(String msg) {
         Log.i(TAG, msg);
+        Diag.event("MIRROR", msg);
         // Mirror.log 可能来自 glmirror 线程；View.invalidate 必须在主线程，否则 ViewRootImpl 拒绝刷新导致底栏不绘制。
         if (msg != null && msg.startsWith("VD ready")) h.post(this::updateChrome);
     }
@@ -1791,6 +1796,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onHdmiBoost() {
             // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→+15→+18→关；发给 root 守护实际配置全局 LoudnessEnhancer 目标增益。
             setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
+            int prev = hdmiBoostDb;
             int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : (hdmiBoostDb == 12 ? 15 : (hdmiBoostDb == 15 ? 18 : 0)))));
             hdmiBoostDb = next;
             prefs.edit().putInt("hdmi_boost_db", next).apply();
@@ -1798,6 +1804,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             Bridge.send("hdmi_boost " + next);
             boolean hdmi = findExternal() != null;
             Log.i("Y700Boost", "HDMI boost select db=" + next + " ext=" + hdmi);
+            Diag.event("BOOST", "select db=" + next + " prevPref=" + prev + " ext=" + hdmi);
             boostHint(next == 0 ? "HDMI 声音增强已关闭"
                     : ("HDMI 声音增强 +" + next + " dB" + (hdmi ? "" : "（接 HDMI 后生效）")));
         }
@@ -2477,6 +2484,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void log(String s) {
         Log.i(TAG, s);
+        Diag.event("APP", s);
     }
 
     // ---------------- 电视端 Presentation ----------------

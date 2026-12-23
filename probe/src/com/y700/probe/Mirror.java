@@ -84,6 +84,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     long statPvNs = 0, statPvMaxNs = 0, statPvSwapNs = 0, statPvSwapMaxNs = 0;
     long lastSwapNs = 0;
     int statLong20 = 0, statLong34 = 0;
+    int fastRunFrames = 0; // 最近的连续接近60fps帧数，用于区分正常低帧内容与60fps流中的掉拍
 
     public void setPreviewInterval(int n) {
         pvInterval = Math.max(1, n);
@@ -361,6 +362,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     void drawFrameInternal(boolean update) {
         if (!running || dpy == null || st == null) return;
         long nowNs = SystemClock.elapsedRealtimeNanos();
+        float framePvMs = 0f, framePvSwapMs = 0f, frameTvMs = 0f, frameTvSwapMs = 0f;
         try {
             if (!EGL14.eglMakeCurrent(dpy, pb, pb, ctx)) return;
             if (update) {
@@ -385,6 +387,8 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                     if (d > statPvMaxNs) statPvMaxNs = d;
                     statPvSwapNs += lastSwapNs;
                     if (lastSwapNs > statPvSwapMaxNs) statPvSwapMaxNs = lastSwapNs;
+                    framePvMs = d / 1000000f;
+                    framePvSwapMs = lastSwapNs / 1000000f;
                 }
             }
             long t2 = SystemClock.elapsedRealtimeNanos();
@@ -396,6 +400,8 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                     if (d > statTvMaxNs) statTvMaxNs = d;
                     statTvSwapNs += lastSwapNs;
                     if (lastSwapNs > statTvSwapMaxNs) statTvSwapMaxNs = lastSwapNs;
+                    frameTvMs = d / 1000000f;
+                    frameTvSwapMs = lastSwapNs / 1000000f;
                 }
             }
             if (update) {
@@ -410,6 +416,23 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                     if (ivCount < STAT_CAP) ivNs[ivCount++] = gap;
                     if (gap > 20000000L) statLong20++;
                     if (gap > 34000000L) statLong34++;
+                    // 持久诊断：仅记录"60fps流中的丢拍/晚到"或单帧渲染/交换异常，正常帧/静止桌面不写，避免膨胀与干扰。
+                    int priorFast = fastRunFrames;
+                    if (gap >= 12000000L && gap <= 20800000L) {
+                        if (fastRunFrames < 120) fastRunFrames++;
+                    } else if (gap > 20800000L && gap <= 45000000L) {
+                        if (fastRunFrames > 0) fastRunFrames--;
+                    } else if (gap > 45000000L) {
+                        fastRunFrames = 0;
+                    }
+                    boolean gapAnom = gap > 20800000L && gap < 800000000L && priorFast >= 2;
+                    boolean renderSlow = frameTvMs > 8f || frameTvSwapMs > 8f || framePvMs > 8f || framePvSwapMs > 8f;
+                    if (gapAnom || renderSlow) {
+                        Diag.event(gapAnom ? "FRAME_GAP" : "RENDER_SLOW", String.format(Locale.US,
+                                "gapMs=%.2f gapAnom=%s renderSlow=%s qMs=%.2f tvMs=%.2f tvSwapMs=%.2f pvMs=%.2f pvSwapMs=%.2f fastRun=%d",
+                                gap / 1000000f, gapAnom, renderSlow, frameAvailNs > 0 ? Math.max(0, nowNs - frameAvailNs) / 1000000f : 0f,
+                                frameTvMs, frameTvSwapMs, framePvMs, framePvSwapMs, fastRunFrames));
+                    }
                 }
                 long win = nowNs - statWinStartNs;
                 if (frames > 1 && win >= 1000000000L) {

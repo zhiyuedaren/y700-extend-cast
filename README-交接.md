@@ -291,6 +291,12 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 - 调试广播（见 2.1 末尾）可远程切心跳对照模式 / 触控画像 / MOVE 合并。
 - 诊断 FIFO 命令：`tlist`（列 root task，查 displayId/顶层 Activity）、`tstat`（触控统计）、`vdtest` / `svc_test`（验证 root 侧 VD 与 Binder 注册）。
 
+### 5.1 App 侧持久诊断日志（12-23）
+
+- `Diag.java` 管理独立守护写线程，把诊断追加到 App 私有 `files/diag.log`，每 4MB 轮转到 `diag.1.log`～`diag.3.log`，不依赖 logcat 环形缓冲、不随 App 退到后台丢失。写入非阻塞有界队列，不阻塞 GL/UI 线程。
+- 记录内容：`[MIRROR]` 原每秒统计（fps/iv/q/tv/pv）及电视/VD 生命周期；`[PERF]` 每秒守护 GPU/CPU 占用与当前 fps/renderMs；`[APP]` 主流程关键日志；`[BOOST]` 每次声音增强 UI 选档（含前一档、是否外接）；`[FRAME_GAP]` 60fps 流中晚到/漏拍的逐帧明细（`gapMs/tvMs/tvSwapMs/pvMs/pvSwapMs/fastRun`）；`[RENDER_SLOW]` 单帧任一绘制或交换 >8ms。正常帧与静止桌面不写逐帧记录。
+- 事后拉取：`adb -s 192.168.124.9:5555 shell run-as com.y700.probe ls -l files/diag*`，再 `run-as com.y700.probe cat files/diag.log`（旧段看 `diag.1.log` 等）。行首是 epoch ms + 本地时间，能和守护 stdout 日志、用户报告的卡顿/声音现象时间对齐。
+
 ## 6. 当前状态、未验证项与待办（接手重点）
 
 ### A. 已实现并验证过的主要功能（12-16 ～ 12-19）
