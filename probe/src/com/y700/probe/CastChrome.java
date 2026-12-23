@@ -34,6 +34,7 @@ public class CastChrome extends View {
         void onRotateUi();
         void onSleepNow();
         void onHdmiBoost();
+        void onBypassToggle();
         void onOnlyTv();
         void onDisconnect();
         void onCastExitConfirmed();
@@ -89,6 +90,7 @@ public class CastChrome extends View {
     final RectF rRotate = new RectF();
     final RectF rSleep = new RectF();
     final RectF rOnlyTv = new RectF();
+    final RectF rBypass = new RectF(); // 旁路充电开关（含左侧标签）触摸热区，handler=11
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
 
     final String[] navLabels = {"返回", "主页", "多任务", "应用"};
@@ -173,6 +175,8 @@ public class CastChrome extends View {
         rRotate.set(rSleep.left - gapR - 86f, top, rSleep.left - gapR, top + h);
         rOnlyTv.set(rRotate.left - gapR - 94f, top, rRotate.left - gapR, top + h);
         rBoost.set(rOnlyTv.left - gapR - 94f, top, rOnlyTv.left - gapR, top + h);
+        // 遥测面板上排右侧“旁路充电”开关：胶囊+左侧标签整体可点（虚拟 x892..1082, y908..952）
+        rBypass.set(892f, 906f, 1084f, 954f);
     }
 
     /** 仅电视开关状态：无 HDMI 输出时恒置灰且不可操作。 */
@@ -371,6 +375,7 @@ public class CastChrome extends View {
         if (h >= 0 && h < 4) return rNav[h];
         if (h == 9) return rBoost;
         if (h == 10) return rOnlyTv;
+        if (h == 11) return rBypass;
         if (h == 7) return rRotate;
         if (h == 8) return rSleep;
         if (h == 6) return rDisc;
@@ -489,7 +494,7 @@ public class CastChrome extends View {
     public void onChromeFingerDown(int h) {
         remoteFocusVisible = false;
         remoteOkHeld = false;
-        if (rectOfHandler(h) != null) remoteFocus = h;
+        if (h != 11 && rectOfHandler(h) != null) remoteFocus = h;
         Log.i(RTAG, "finger down handler=" + h + " synced remoteFocus=" + REMOTE_NAMES[orderPos(remoteFocus)]);
         invalidate();
     }
@@ -629,17 +634,30 @@ public class CastChrome extends View {
         float dx = ux + unit.measureText("fps") + 10f;
         c.drawCircle(dx, 931f, 3.2f, U.fill(steady ? JADE : (live ? 0xFF9EB3A9 : 0xFF586C63)));
 
-        // ---- 上排右侧：旁路充电权威状态徽标 ----
+        // ---- 上排右侧：旁路充电开关（点按/触摸切换，状态由系统 ZuiBatteryManager 检测；失败由宿主回退） ----
         float pillW = 112f, pillH = 30f, pillR = x1, pillL = pillR - pillW, pillT = 916f;
         TextPaint bpLab = U.text(12.5f, MUTED, U.SANS);
         c.drawText("旁路充电", pillL - 9f - bpLab.measureText("旁路充电"), 936f, bpLab);
         boolean bpOn = bypass == 1;
         boolean bpKnown = bypass == 0 || bypass == 1;
-        U.rr(c, pillL, pillT, pillW, pillH, 15f, U.fill(bpOn ? 0x2B4ADEA8 : 0x12FFFFFF));
-        U.rr(c, pillL, pillT, pillW, pillH, 15f, U.stroke(bpOn ? 0xAA4ADEA8 : 0x29FFFFFF, 1f));
-        TextPaint bpTxt = U.text(14.5f, bpOn ? 0xFF9AF4D6 : (bpKnown ? 0xFFB1C0B9 : MUTED), U.BOLD);
-        bpTxt.setTextAlign(Paint.Align.CENTER);
-        c.drawText(bpOn ? "已开启" : (bpKnown ? "未开启" : "检测中"), (pillL + pillR) / 2f, 936.5f, bpTxt);
+        boolean bpPress = pressed == 11;
+        U.rr(c, pillL, pillT, pillW, pillH, 15f,
+                U.fill(bpPress ? 0x3D4ADEA8 : (bpOn ? 0x2B4ADEA8 : 0x12FFFFFF)));
+        U.rr(c, pillL, pillT, pillW, pillH, 15f,
+                U.stroke(bpPress ? 0xCC4ADEA8 : (bpOn ? 0xAA4ADEA8 : 0x29FFFFFF), bpOn || bpPress ? 1.3f : 1f));
+        // 胶囊内左侧小开关轨道+圆钮，右侧状态文字
+        float tw = 26f, th = 14f, tx = pillL + 9f, ty = pillT + 8f;
+        if (bpOn) {
+            U.rr(c, tx, ty, tw, th, th / 2f, U.fill(0xFF268F6B));
+            U.rr(c, tx, ty, tw, th, th / 2f, U.stroke(0xCC4ADEA8, 1f));
+            c.drawCircle(tx + tw - 7f, ty + th / 2f, 5f, U.fill(0xFFEFFFF8));
+        } else {
+            U.rr(c, tx, ty, tw, th, th / 2f, U.fill(bpKnown ? 0xFF1F2B27 : 0x18FFFFFF));
+            U.rr(c, tx, ty, tw, th, th / 2f, U.stroke(bpKnown ? U.LINE2 : 0x2AFFFFFF, 1f));
+            c.drawCircle(tx + 7f, ty + th / 2f, 5f, U.fill(bpKnown ? 0xFF8FA49A : 0xFF586C63));
+        }
+        TextPaint bpTxt = U.text(13f, bpOn ? 0xFF9AF4D6 : (bpKnown ? 0xFFB1C0B9 : MUTED), bpOn ? U.BOLD : U.MED);
+        c.drawText(bpOn ? "已开启" : (bpKnown ? "未开启" : "检测中"), pillL + 42f, 936.5f, bpTxt);
 
         // 两排之间的细分隔线
         c.drawLine(x0, 951f, x1, 951f, U.stroke(0x10FFFFFF, 1f));
@@ -942,6 +960,7 @@ public class CastChrome extends View {
         for (int i = 0; i < 4; i++) if (rNav[i].contains(x, y)) return i;
         if (rDisc.contains(x, y)) return 6;
         if (hitBoost(x, y)) return 9;
+        if (rBypass.contains(x, y)) return 11;
         if (rOnlyTv.contains(x, y)) return hdmiPresent ? 10 : -1;
         if (rRotate.contains(x, y)) return 7;
         if (rSleep.contains(x, y)) return 8;
@@ -961,6 +980,7 @@ public class CastChrome extends View {
             case 3: listener.onApps(); break;
             case 6: listener.onDisconnect(); break;
             case 9: listener.onHdmiBoost(); break;
+            case 11: listener.onBypassToggle(); break;
             case 10: if (hdmiPresent) listener.onOnlyTv(); break;
             case 7: listener.onRotateUi(); break;
             case 8: listener.onSleepNow(); break;

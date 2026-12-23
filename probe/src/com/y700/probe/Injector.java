@@ -678,6 +678,25 @@ public class Injector {
         return -1;
     }
 
+    /** 通过联想 ZuiBatteryManager 开关旁路充电（与游戏助手同接口）；root 守护调用。 */
+    static boolean setBypassCharging(boolean on) {
+        try {
+            Class<?> c = Class.forName("android.hardware.battery.ZuiBatteryManager");
+            Object svc = c.getMethod("getService").invoke(null);
+            if (svc == null) {
+                log("bypass set on=" + on + " service=null");
+                return false;
+            }
+            Object r = c.getMethod("setBypassChargingStatus", boolean.class).invoke(svc, on);
+            boolean ok = Boolean.TRUE.equals(r);
+            log("bypass set on=" + on + " ok=" + ok);
+            return ok;
+        } catch (Throwable t) {
+            log("bypass set on=" + on + " err=" + t);
+            return false;
+        }
+    }
+
     static void perfLoop(File dir) {
         long[] prev = readCpuTimes();
         double gpuSmooth = -1;
@@ -1180,6 +1199,8 @@ public class Injector {
             }
         } else if (cmd.equals("hdmi_boost") && p.length >= 2) {
             setAudioBoostDb(Integer.parseInt(p[1]));
+        } else if (cmd.equals("bypass") && p.length >= 2) {
+            setBypassCharging("1".equals(p[1]) || "on".equals(p[1]));
         } else if (cmd.equals("input_mode") && p.length >= 2) {
             boolean pointer = "pointer".equals(p[1]);
             log("input_mode=" + p[1] + " remoteGrab=" + pointer);

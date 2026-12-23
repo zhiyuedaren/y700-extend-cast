@@ -125,6 +125,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
     int hdmiBoostDb = 0; // HDMI 声音增强档位：0/3/6/9/12/15/18 dB，投送时发给 root 守护配置全局 LoudnessEnhancer 目标增益
+    boolean bypassOn = false; // 旁路充电开关偏好：打开后投送时自动请求开启，系统开启失败会回退关闭
+    boolean bypassPendingWant = false; // 最近一次切换目标（true=开启），等待 perf.txt 的旁路状态回传确认
+    long bypassPendingUntil = 0L;      // 切换确认截止时间；超时仍未到位则回退并 Toast
     boolean onlyTvEnabled = false; // Dock「仅电视」开关：仅本次投送有效，默认关；开启后停止平板预览渲染，拔线强制恢复并置灰
 
     long touchDownTime = 0;
@@ -365,6 +368,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         hdmiBoostDb = prefs.getInt("hdmi_boost_db", 0);
         if (hdmiBoostDb != 0 && hdmiBoostDb != 3 && hdmiBoostDb != 6 && hdmiBoostDb != 9
                 && hdmiBoostDb != 12 && hdmiBoostDb != 15 && hdmiBoostDb != 18) hdmiBoostDb = 0;
+        bypassOn = prefs.getBoolean("bypass_on", false);
         applyUiOrientation();
 
         root = new FrameLayout(this);
@@ -1582,6 +1586,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         Bridge.send("need_binder");
         // 沿用上次保存的 HDMI 增强档位；守护仅在检测到 HDMI 音频输出时实际启用，拔出自动旁路。
         if (hdmiBoostDb > 0) Bridge.send("hdmi_boost " + hdmiBoostDb);
+        // 旁路充电开关已打开时，每次投送自动请求开启；有充电时即默认旁路。
+        if (bypassOn) Bridge.send("bypass 1");
         casting = true;
         onlyTvEnabled = false; // 每次投送默认关闭“仅电视”
         leaveAppRoute("start_casting");
@@ -1719,6 +1725,27 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void updateChrome() {
         if (chrome == null) return;
         Perf.sample(getApplicationContext());
+        int bypassShown = Perf.bypass;
+        long bypassNow = SystemClock.uptimeMillis();
+        if (bypassPendingUntil > 0L) {
+            int want = bypassPendingWant ? 1 : 0;
+            if (bypassShown == want) {
+                bypassPendingUntil = 0L;
+                bypassOn = bypassPendingWant;
+                log("bypass applied on=" + bypassOn);
+            } else if (bypassNow < bypassPendingUntil) {
+                bypassShown = want; // 乐观显示目标态，等待守护/系统状态回传
+            } else {
+                bypassPendingUntil = 0L;
+                bypassOn = !bypassPendingWant;
+                prefs.edit().putBoolean("bypass_on", bypassOn).apply();
+                bypassShown = Perf.bypass;
+                log("bypass FAILED want=" + bypassPendingWant + " actual=" + Perf.bypass + " -> revert on=" + bypassOn);
+                Toast.makeText(getApplicationContext(),
+                        bypassPendingWant ? "旁路充电开启失败，已回退关闭" : "旁路充电关闭失败，已恢复开启",
+                        Toast.LENGTH_SHORT).show();
+            }
+        }
         int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
@@ -1737,7 +1764,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         } catch (Throwable ignored) {
         }
         chrome.setState(out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
-                Perf.bypass, memUsed, memTotal, vdHz);
+                bypassShown, memUsed, memTotal, vdHz);
         chrome.setOnlyTvState(isOnlyTvAvailable(), onlyTvEnabled);
     }
 
@@ -1833,6 +1860,26 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             Diag.event("BOOST", "select db=" + next + " prevPref=" + prev + " ext=" + hdmi);
             boostHint(next == 0 ? "HDMI 声音增强已关闭"
                     : ("HDMI 声音增强 +" + next + " dB" + (hdmi ? "" : "（接 HDMI 后生效）")));
+        }
+
+        @Override
+        public void onBypassToggle() {
+            setRemoteOwner(OWNER_CHROME, "chrome bypass");
+            long now = SystemClock.uptimeMillis();
+            if (now < bypassPendingUntil) {
+                log("bypass toggle ignored: pending");
+                return;
+            }
+            int cur = chrome != null ? chrome.bypass : Perf.bypass;
+            boolean target = cur != 1;
+            bypassOn = target;
+            bypassPendingWant = target;
+            bypassPendingUntil = now + 3000L;
+            prefs.edit().putBoolean("bypass_on", target).apply();
+            log("bypass toggle -> " + (target ? "ON" : "OFF"));
+            Diag.event("APP", "bypass toggle -> " + target);
+            Bridge.send("bypass " + (target ? 1 : 0));
+            updateChrome();
         }
 
         @Override
