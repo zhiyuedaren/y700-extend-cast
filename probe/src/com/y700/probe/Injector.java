@@ -1413,7 +1413,79 @@ public class Injector {
         new Thread(() -> vdCleanNow(vd), "vd-clean").start();
     }
 
-    /** 同步移除指定虚拟屏上的所有任务；由 vdClean/exitCleanup 在后台线程调用。 */
+    /** 退出投送时只强制停止虚拟屏任务里的用户包；守护自身和系统核心包不动。 */
+    static boolean vdExitStopAllowed(String pkg) {
+        if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+")) return false;
+        if ("com.y700.probe".equals(pkg) || "android".equals(pkg)) return false;
+        if (pkg.startsWith("com.android.systemui") || pkg.startsWith("com.android.providers.")
+                || pkg.startsWith("com.android.server.")) return false;
+        return true;
+    }
+
+    /** 该包当前存活的进程 PID（主进程 + 冒号子进程）。 */
+    static String pidsOfPackage(String pkg) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : shOut("/system/bin/ps -A -o PID,NAME").split("\n")) {
+            String[] q = line.trim().split("\\s+");
+            if (q.length < 2) continue;
+            if (!q[1].equals(pkg) && !q[1].startsWith(pkg + ":")) continue;
+            if (!q[0].matches("[0-9]+")) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(q[0]);
+        }
+        return sb.toString();
+    }
+
+    /** 同步 force-stop 一个包；若仍有残留进程，再由 root kill -9 兜底。 */
+    static void forceStopPackageNow(String pkg, String why) {
+        if (!vdExitStopAllowed(pkg)) {
+            log("vd_exit skip protected pkg=" + pkg + " why=" + why);
+            return;
+        }
+        String out = "";
+        int rc = -1;
+        try {
+            Process pr = new ProcessBuilder("/system/bin/sh", "-c",
+                    "/system/bin/am force-stop --user 0 " + pkg).redirectErrorStream(true).start();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(pr.getInputStream()))) {
+                String o;
+                while ((o = br.readLine()) != null) sb.append(o).append(' ');
+            }
+            rc = pr.waitFor();
+            out = sb.toString().trim();
+        } catch (Throwable t) {
+            out = String.valueOf(t);
+        }
+        String afterFs = pidsOfPackage(pkg);
+        log("vd_exit force-stop pkg=" + pkg + " rc=" + rc + (out.isEmpty() ? "" : " out=" + out)
+                + " why=" + why + " pidsAfterForceStop=" + (afterFs.isEmpty() ? "none" : afterFs));
+        try { Thread.sleep(150); } catch (InterruptedException ignored) { }
+        String left = pidsOfPackage(pkg);
+        if (!left.isEmpty()) {
+            log("vd_exit residual pkg=" + pkg + " pids=" + left + " -> kill -9");
+            shOut("/system/bin/kill -9 " + left);
+            try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+            String after = pidsOfPackage(pkg);
+            log("vd_exit residual-after pkg=" + pkg + " pids=" + (after.isEmpty() ? "none" : after));
+        } else {
+            log("vd_exit pkg gone " + pkg);
+        }
+    }
+
+    /** 收集虚拟屏任务所属包并逐个强制停止：removeTask 只清任务栈，不会杀进程/后台服务。 */
+    static void forceStopVdTaskPackages(int vd, java.util.List<?> res, String why) {
+        if (res == null) return;
+        java.util.LinkedHashSet<String> pkgs = new java.util.LinkedHashSet<>();
+        for (Object t : res) {
+            android.content.ComponentName cn = componentOfTask(t);
+            if (cn != null && cn.getPackageName() != null) pkgs.add(cn.getPackageName());
+        }
+        log("vd_exit packages vd=" + vd + " why=" + why + " list=" + pkgs);
+        for (String pkg : pkgs) forceStopPackageNow(pkg, why);
+    }
+
+    /** 同步移除指定虚拟屏上的所有任务并强制停止对应应用；由 vdClean/exitCleanup 在后台线程调用。 */
     static void vdCleanNow(final int vd) {
             try {
                 Class<?> atmCls = Class.forName("android.app.ActivityTaskManager");
@@ -1470,6 +1542,7 @@ public class Injector {
                 }
                 if (rm == null) {
                     log("vd_clean no removeTask");
+                    forceStopVdTaskPackages(vd, res, "vd_clean_no_remove");
                     return;
                 }
                 int n = 0;
@@ -1485,6 +1558,8 @@ public class Injector {
                     }
                 }
                 log("vd_clean done vd=" + vd + " removed=" + n);
+                // 退出投送：移除任务只相当于划掉最近任务，进程/播放服务仍可能存活；按本次任务包逐个 force-stop。
+                forceStopVdTaskPackages(vd, res, "vd_clean");
             } catch (Throwable t) {
                 log("vd_clean err " + t);
             }
