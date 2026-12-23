@@ -114,7 +114,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     int vdId = -1;
 
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
-    int frameLimitHz = 60; // 首屏帧率上限：30/60/120，默认60；作为 VD 请求刷新率与 Mirror 两路提交上限
     int inputMode = 0;     // 0: 直接触控, 1: 触控板
     boolean keepAwake = false; // 默认关闭：投送约2分钟无触屏自动息屏但保持投送；开启=投送期间一直亮屏
     static final long CAST_IDLE_SLEEP_MS = 120_000L;
@@ -354,8 +353,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resolutionIdx = prefs.getInt("res", 0);
-        frameLimitHz = prefs.getInt("frame_limit_hz", 60);
-        if (frameLimitHz != 30 && frameLimitHz != 60 && frameLimitHz != 120) frameLimitHz = 60;
+        // 帧率限制功能因遥控卡顿回归已整体撤回；旧偏好 frame_limit_hz 不再读取/生效。
         // 触控板模式及入口已移除：恒定直接触控，并把旧的 input=1 偏好归零
         inputMode = 0;
         if (prefs.getInt("input", 0) != 0) prefs.edit().putInt("input", 0).apply();
@@ -1286,16 +1284,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
-        public void onFrameLimit(int hz) {
-            int v = hz == 30 || hz == 120 ? hz : 60;
-            if (frameLimitHz == v) return;
-            frameLimitHz = v;
-            prefs.edit().putInt("frame_limit_hz", v).apply();
-            log("frame limit -> " + v + "Hz");
-            refreshHome();
-        }
-
-        @Override
         public void onKeepAwake() {
             keepAwake = !keepAwake;
             prefs.edit().putBoolean("keep_awake", keepAwake).apply();
@@ -1516,7 +1504,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             extId = "Display " + ext.getDisplayId();
             extLine1 = me.widthPixels + " × " + me.heightPixels + " · " + Math.round(hz) + "Hz · 已就绪";
         }
-        home.update(resolutionIdx, frameLimitHz, keepAwake, ext != null, Bridge.isConnected(),
+        home.update(resolutionIdx, keepAwake, ext != null, Bridge.isConnected(),
                 mainRes, mainDpi, extTitle, extId, extLine1);
     }
 
@@ -1539,9 +1527,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         tvReady = false;
         tvSurface = null;
         tvDisplayId = did;
-        if (mirror != null) {
-            try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
-        }
         try {
             Context ctx = createDisplayContext(ext);
             TvPresentation p = new TvPresentation(ctx, ext);
@@ -1615,7 +1600,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         hideSystemBars();
         setBeat(false); // 投送中本来就持续渲染
         panel.prepare(); // 预热应用列表，第一次点"应用"立刻出
-        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " limitHz=" + frameLimitHz + " input=" + inputMode);
+        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " input=" + inputMode);
         if (ext != null) {
             attachTvPresentation();
         } else {
@@ -1639,11 +1624,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int w = resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560);
         int h = resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440);
         int dpi = resolutionIdx == 2 ? 480 : (resolutionIdx == 1 ? 240 : 320);
-        mirror = new Mirror(dm, this, w, h, dpi, frameLimitHz);
-        Display extNow = findExternal();
-        if (extNow != null) {
-            try { if (extNow.getMode() != null) mirror.setTvRefreshHz(extNow.getMode().getRefreshRate()); } catch (Throwable ignored) { }
-        }
+        mirror = new Mirror(dm, this, w, h, dpi);
         mirror.start();
         if (tvSurface != null && tvReady) mirror.setTvSurface(tvSurface, tvW, tvH);
         SurfaceHolder ph = previewSv.getHolder();
@@ -1716,8 +1697,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (!casting) return;
             updateChrome();
             Diag.event("PERF", "gpu=" + Perf.gpu + " cpu=" + Perf.cpu + " bypass=" + Perf.bypass
-                    + " fps=" + (mirror != null ? mirror.getOutputFps() : -1f)
-                    + " arriveFps=" + (mirror != null ? mirror.getFps() : -1f)
+                    + " fps=" + (mirror != null ? mirror.getFps() : -1f)
                     + " renderMs=" + (mirror != null ? mirror.getRenderMs() : -1f));
             h.postDelayed(this, 1000);
         }
@@ -1729,8 +1709,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
-        String outUnit = frameLimitHz + "Hz"; // 显示本次投送设定的帧率上限；物理屏/电视不支持的高帧率会自动受其刷新率限制
-        float fps = mirror != null ? mirror.getOutputFps() : 0f;
+        float hz = 60f;
+        Display ext = findExternal();
+        if (ext != null) {
+            try {
+                if (ext.getMode() != null) hz = ext.getMode().getRefreshRate();
+            } catch (Throwable ignored) { }
+        }
+        if (hz < 1f) hz = 60f;
+        String outUnit = Math.round(hz) + "Hz";
+        float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         long memTotal = 0, memUsed = 0;
         try {
@@ -2258,10 +2246,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     public void onDisplayChanged(int displayId) {
         if (casting && displayId == tvDisplayId && tvPres != null) {
             log("external display changed " + displayId);
-            Display ext = findExternal();
-            if (mirror != null && ext != null) {
-                try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
-            }
         }
         refreshOnlyTvUi("display changed " + displayId);
         refreshHome();
@@ -2652,10 +2636,6 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     tvW = width;
                     tvH = height;
                     if (mirror != null && casting) {
-                        Display ext = findExternal();
-                        if (ext != null) {
-                            try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
-                        }
                         mirror.setTvSurface(tvSurface, tvW, tvH);
                     }
                 }

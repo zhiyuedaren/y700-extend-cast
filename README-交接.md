@@ -297,10 +297,10 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 - 记录内容：`[MIRROR]` 原每秒统计（fps/iv/q/tv/pv）及电视/VD 生命周期；`[PERF]` 每秒守护 GPU/CPU 占用与当前 fps/renderMs；`[APP]` 主流程关键日志；`[BOOST]` 每次声音增强 UI 选档（含前一档、是否外接）；`[FRAME_GAP]` 60fps 流中晚到/漏拍的逐帧明细（`gapMs/tvMs/tvSwapMs/pvMs/pvSwapMs/fastRun`）；`[RENDER_SLOW]` 单帧任一绘制或交换 >8ms。正常帧与静止桌面不写逐帧记录。
 - 事后拉取：`adb -s 192.168.124.9:5555 shell run-as com.y700.probe ls -l files/diag*`，再 `run-as com.y700.probe cat files/diag.log`（旧段看 `diag.1.log` 等）。行首是 epoch ms + 本地时间，能和守护 stdout 日志、用户报告的卡顿/声音现象时间对齐。
 
-### 5.2 12-23：仅电视开关与首屏帧率限制
+### 5.2 12-23：仅电视开关（首屏帧率限制已回滚）
 
 - **Dock「仅电视」开关**（`CastChrome` handler=10，`MainActivity.onOnlyTv/refreshOnlyTvUi`）：每次投送默认关闭、仅本次会话有效。只有 HDMI Presentation 的 Surface 已就绪时控件可用；开启后 `Mirror.setPreviewSuppressed(true)` 真正跳过预览 GL/swap，隐藏并归还预览 SurfaceView/EGLSurface，上方改画 `PreviewParkedView` 友好占位，电视路、VD、解码、音频、遥控和底部控制台继续。再次点按恢复预览并立即重画；拔线/电视 Surface 销毁无论开关状态都强制关开关、置灰并恢复平板预览；黑屏挂机/唤醒与该策略统一走 `refreshOnlyTvUi`，息屏后唤醒仍保持仅电视占位。电视纯桌面 Dock 及遥控焦点顺序（增加 `only_tv`，无 HDMI 时左右导航自动跳过）同步支持。
-- **首屏帧率限制 30 / 60 / 120，默认 60**：`HomeView` 设置卡新增三档控件和焦点 `fps_30/fps_60/fps_120`，触摸与遥控均可选；偏好 `frame_limit_hz` 校验后存盘。`Mirror` 构造参数 `requestedHz` 经 `VdBridge.createVd(..., hz)`（Parcel 末尾新增 float）传给守护；`Injector.createTrustedVd` 用 API35 `VirtualDisplayConfig.Builder.setRequestedRefreshRate(hz)` 请求 VD 刷新率并记录 `reqHz/actualHz`，异常回退旧 60Hz 创建。Mirror 另按设定上限对预览路、按 `min(设定上限, 电视实际刷新率)` 对电视路做时间门控（保留 `updateTexImage` 消费每帧，避免120Hz来源把60Hz电视队列顶满）；统计日志追加 `tvN/pvN/limit` 且 tvAvg/pvAvg 改按实际提交帧数求平均。Dock 输出标签显示设定上限 Hz；物理屏/电视不支持时实际帧率仍受其刷新率限制。实测发现 VD 请求30Hz时遥控输入虽即时处理，但按键驱动的焦点帧交付不稳；最终 VD 刷新率取 `max(60,设定值)`：30/60档 VD 都跑60Hz，仅 Mirror 输出节流到30/60；120档 VD 请求120Hz。守护实测 `reqHz=60/120 actualHz=60.00/120.00`。Dock 的“帧率”显示实际提交到主输出的 `outputFps`（有电视取电视），Diag PERF 另记 `arriveFps`；新增 `FRAME_WAKE`、`REMOTE/OWNER/DESK/DESKDRAW` 持久诊断便于关联按键、宿主接收、VD onDraw 与 Mirror 回调。
+- **首屏帧率限制 30 / 60 / 120：已整体回滚，当前不可用。** 原实现同时做了两件事：① 通过 `VirtualDisplayConfig.setRequestedRefreshRate` 请求 VD 原生刷新率；② 在 Mirror 对两路输出按设定上限做软件时间门控。真机反馈启用后即使默认60帧、2K、甚至不插电视也出现遥控卡顿。实测物理遥控原始键→宿主处理→`DeskView.onDraw` 同毫秒/几毫秒，但按键驱动的焦点新帧到 Mirror 回调延迟不稳（60档约19–93ms波动，甚至漏交）；撤回全部帧率改动后恢复 legacy `createVirtualDisplay`、每个到达新帧立即渲染两路，同一合成按键测试回调约18–20ms。结论：用户要的是 App/VD 原生按目标刷新率运行，不是满速后软件丢帧；软件门控已彻底删除。VD 刷新率 API 能力另行隔离实验，未验证稳定前不重新开放首屏开关；旧 `frame_limit_hz` 偏好保留但不读取。音频常驻效果器修复不受回滚影响。
 
 ### 5.3 12-23：声音增强间歇失灵修复
 

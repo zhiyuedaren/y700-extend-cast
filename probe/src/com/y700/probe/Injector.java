@@ -2024,35 +2024,22 @@ public class Injector {
      * 调用方（App）通过 Binder 把渲染用 Surface 传进来；这里 clearCallingIdentity 后
      * 以 root 身份创建，从而拿到 VIRTUAL_DISPLAY_FLAG_TRUSTED 权限。
      */
-    static int createTrustedVd(android.view.Surface s, int w, int h, int dpi, float requestedHz) throws Exception {
+    static int createTrustedVd(android.view.Surface s, int w, int h, int dpi) throws Exception {
         android.hardware.display.DisplayManager dm =
                 ctx().getSystemService(android.hardware.display.DisplayManager.class);
         releaseVd();
-        if (requestedHz != 30f && requestedHz != 60f && requestedHz != 120f) requestedHz = 60f;
+        // 回滚说明：曾尝试 VirtualDisplayConfig.setRequestedRefreshRate 做30/60/120档，30Hz 及新创建路径造成遥控焦点帧交付卡顿，
+        // 用户确认问题由该功能引入，已整体撤回刷新率/限帧改动，恢复此前长期验证的 legacy 创建路径（固定系统默认60Hz）。
         // OWN_CONTENT_ONLY：受信任屏默认会镜像主屏（DisplayDevice mDisplayIdToMirror=0），
         // 投送瞬间主屏内容（含预览 chrome）被镜像回 VD → 鬼影递归重叠。必须只呈现自身内容。
         int flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                 | android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
                 | VIRTUAL_DISPLAY_FLAG_TRUSTED;
-        try {
-            android.hardware.display.VirtualDisplayConfig cfg =
-                    new android.hardware.display.VirtualDisplayConfig.Builder("y700-vd", w, h, dpi)
-                            .setFlags(flags).setSurface(s).setRequestedRefreshRate(requestedHz).build();
-            vd = dm.createVirtualDisplay(cfg);
-        } catch (Throwable t) {
-            log("vd config hz create fail " + rootCause(t) + " -> legacy 60Hz");
-            vd = null;
-        }
-        if (vd == null) vd = dm.createVirtualDisplay("y700-vd", w, h, dpi, s, flags);
+        vd = dm.createVirtualDisplay("y700-vd", w, h, dpi, s, flags);
         if (vd == null) return -1;
         int id = vd.getDisplay().getDisplayId();
         activeVdId = id;
-        String actual = "?";
-        try {
-            if (vd.getDisplay() != null && vd.getDisplay().getMode() != null)
-                actual = String.format(java.util.Locale.US, "%.2f", vd.getDisplay().getMode().getRefreshRate());
-        } catch (Throwable ignored) { }
-        log("vd created id=" + id + " " + w + "x" + h + " dpi=" + dpi + " reqHz=" + requestedHz + " actualHz=" + actual + " flags=" + flags);
+        log("vd created id=" + id + " " + w + "x" + h + " dpi=" + dpi + " flags=" + flags);
         return id;
     }
 
@@ -2083,12 +2070,11 @@ public class Injector {
                                 int w = data.readInt();
                                 int h = data.readInt();
                                 int dpi = data.readInt();
-                                float requestedHz = data.dataAvail() >= 4 ? data.readFloat() : 60f;
                                 long token = android.os.Binder.clearCallingIdentity();
                                 int id = -1;
                                 String err = null;
                                 try {
-                                    id = createTrustedVd(s, w, h, dpi, requestedHz);
+                                    id = createTrustedVd(s, w, h, dpi);
                                 } catch (Throwable t) {
                                     err = rootCause(t);
                                     log("vd create err " + err);

@@ -33,7 +33,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         void onLog(String msg);
     }
 
-    public final int W, H, DPI, requestedHz;
+    public final int W, H, DPI;
     final DisplayManager dm;
     final Listener listener;
     final HandlerThread ht;
@@ -62,8 +62,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     FloatBuffer quad;
     final float[] mtx = new float[16];
     volatile boolean running;
-    volatile float fps = 0f;        // VD 新帧到达率（上游节奏，诊断用）
-    volatile float outputFps = 0f;  // 实际提交到主输出（有电视取电视，否则取预览）的帧率，受设定上限/物理刷新/省电开关约束
+    volatile float fps = 0f;
     volatile float renderMs = 0f;   // 最近一个统计窗口内单帧电视+预览渲染耗时（含交换缓冲）
     // 我们自己的浮层（应用面板/键盘）打开时，预览降到低帧率而不是完全停：
     // 停掉会让预览层变静止，反而触发"静止画面 → DPU 周期性垃圾帧"的闪屏。
@@ -73,8 +72,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     volatile boolean hostScreenOn = true;
     // 底栏“仅电视”：主动暂停预览路（不依赖 Surface 销毁时序），电视/VD/解码继续。
     volatile boolean previewSuppressed = false;
-    volatile float tvRefreshHz = 60f;
-    long lastPvRenderNs = 0, lastTvRenderNs = 0;
     int pvCounter = 0;
     int frames = 0;
     long fpsT0;
@@ -105,15 +102,9 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         previewSuppressed = suppressed;
         if (running) gh.post(() -> {
             if (!suppressed && running && dpy != null && st != null) {
-                lastPvRenderNs = 0;
                 drawFrameInternal(false);
             }
         });
-    }
-
-    /** 电视实际刷新率仅用于限制电视路提交节奏，避免60Hz电视被120Hz来源反压。 */
-    public void setTvRefreshHz(float hz) {
-        if (hz >= 1f) tvRefreshHz = hz;
     }
 
     /** 万能指针：由 Mirror 在预览与电视两路 EGL 画面上同帧绘制高对比箭头（VD 像素坐标）。 */
@@ -141,13 +132,12 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
-    public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi, int requestedHz) {
+    public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi) {
         this.dm = dm;
         this.listener = l;
         this.W = w;
         this.H = h;
         this.DPI = dpi;
-        this.requestedHz = requestedHz == 30 || requestedHz == 120 ? requestedHz : 60;
         this.tvW = w;
         this.tvH = h;
         ht = new HandlerThread("glmirror");
@@ -162,10 +152,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
 
     public float getFps() {
         return fps;
-    }
-
-    public float getOutputFps() {
-        return outputFps;
     }
 
     public float getRenderMs() {
@@ -249,23 +235,15 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             vd = null;
             boolean trusted = false;
             VdBridge.await(1500);
-            // 交互屏不降到30Hz：实测 VD=30 时遥控按键虽在1ms内处理，按键触发的焦点帧不被及时交付，遥控显得掉帧/失灵。
-            // 30档只节流 Mirror 两路输出；VD/App仍以至少60Hz运行，保证遥控/触控即时反馈与虚拟屏稳定。
-            int vdHz = Math.max(60, requestedHz);
-            int tid = VdBridge.createVd(vdSurf, W, H, DPI, vdHz);
+            // 回滚刷新率实验：恢复旧版 legacy 创建路径，VD 使用系统默认刷新节奏，不再设置/节流任何帧率。
+            int tid = VdBridge.createVd(vdSurf, W, H, DPI);
             if (tid > 0) {
                 vdId = tid;
                 trusted = true;
             } else {
                 int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-                try {
-                    vd = dm.createVirtualDisplay(new android.hardware.display.VirtualDisplayConfig.Builder("y700-vd", W, H, DPI)
-                            .setSurface(vdSurf).setFlags(flags).setRequestedRefreshRate(vdHz).build());
-                } catch (Throwable t) {
-                    log("local VD config hz fail " + t);
-                }
-                if (vd == null) vd = dm.createVirtualDisplay("y700-vd", W, H, DPI, vdSurf, flags);
+                vd = dm.createVirtualDisplay("y700-vd", W, H, DPI, vdSurf, flags);
                 if (vd == null) {
                     log("createVirtualDisplay null");
                     return;
@@ -274,13 +252,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             }
             this.trusted = trusted;
             fpsT0 = SystemClock.elapsedRealtime();
-            String actualHz = "?";
-            try {
-                if (vd != null && vd.getDisplay() != null && vd.getDisplay().getMode() != null)
-                    actualHz = String.format(Locale.US, "%.2f", vd.getDisplay().getMode().getRefreshRate());
-                else if (trusted) actualHz = "daemon";
-            } catch (Throwable ignored) { }
-            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI + " capHz=" + requestedHz + " vdReqHz=" + vdHz + " actualHz=" + actualHz
+            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI
                     + (trusted ? " trusted" : " untrusted(fallback)"));
             attachTv();
             attachPv();
@@ -364,7 +336,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             Log.e(TAG, "detachTv", t);
         }
         tvEgl = null;
-        lastTvRenderNs = 0;
         log("tv surface detached; virtual display/preview continue");
     }
 
@@ -374,7 +345,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         try {
             int[] a = {EGL14.EGL_NONE};
             tvEgl = EGL14.eglCreateWindowSurface(dpy, cfg, tvSurface, a, 0);
-            lastTvRenderNs = 0;
             log("tv surface attach " + (tvEgl != null) + " " + tvW + "x" + tvH);
         } catch (Throwable t) {
             log("attachTv fail " + t);
@@ -390,7 +360,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             log("detachPv fail " + t);
         }
         pvEgl = null;
-        lastPvRenderNs = 0;
         log("preview surface detached");
     }
 
@@ -400,7 +369,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         try {
             int[] a = {EGL14.EGL_NONE};
             pvEgl = EGL14.eglCreateWindowSurface(dpy, cfg, pvSurface, a, 0);
-            lastPvRenderNs = 0;
             log("preview surface attach " + (pvEgl != null) + " " + pvW + "x" + pvH);
         } catch (Throwable t) {
             log("attachPv fail " + t);
@@ -436,13 +404,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             // 先提交平板预览、再画电视：电视端 eglSwapBuffers 等缓冲/VSYNC 时不再拖住平板反馈
             long t1 = SystemClock.elapsedRealtimeNanos();
             int iv = pvInterval;
-            long pvIntervalNs = 1000000000L / Math.max(1, requestedHz);
-            boolean pvDue = lastPvRenderNs == 0 || (nowNs - lastPvRenderNs) >= pvIntervalNs - 2000000L;
             boolean doPv = hostScreenOn && !previewSuppressed && pvEgl != null && pvSurface != null && pvSurface.isValid()
-                    && pvDue && (iv <= 1 || (pvCounter++ % iv) == 0);
+                    && (iv <= 1 || (pvCounter++ % iv) == 0);
             if (doPv) {
                 render(pvEgl, pvW, pvH);
-                lastPvRenderNs = nowNs;
                 long d = SystemClock.elapsedRealtimeNanos() - t1;
                 if (update) {
                     pvDrawn++;
@@ -455,13 +420,9 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                 }
             }
             long t2 = SystemClock.elapsedRealtimeNanos();
-            // 电视路最多按“设定上限”和“电视物理刷新率”中的较小值提交，防止高刷来源把60Hz电视队列顶满。
-            float tvCapHz = Math.min((float) requestedHz, tvRefreshHz > 1f ? tvRefreshHz : 60f);
-            long tvIntervalNs = (long) (1000000000.0 / Math.max(1f, tvCapHz));
-            boolean tvDue = lastTvRenderNs == 0 || (nowNs - lastTvRenderNs) >= tvIntervalNs - 2000000L;
-            if (tvDue && tvEgl != null && tvSurface != null && tvSurface.isValid()) {
+            // 回滚：每个到达的新帧都提交到电视，不做时间门控/跳帧。
+            if (tvEgl != null && tvSurface != null && tvSurface.isValid()) {
                 render(tvEgl, tvW, tvH);
-                lastTvRenderNs = nowNs;
                 long d = SystemClock.elapsedRealtimeNanos() - t2;
                 if (update) {
                     tvDrawn++;
@@ -512,7 +473,6 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                 if (frames > 1 && win >= 1000000000L) {
                     int n = frames - 1;
                     fps = n * 1000000000f / win;
-                    outputFps = (tvEgl != null ? tvDrawn : pvDrawn) * 1000000000f / win;
                     long sum = 0, max = 0;
                     for (int i = 0; i < ivCount; i++) {
                         long v = ivNs[i];
@@ -528,7 +488,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                             "fps=%.1f n=%d ivAvg=%.2f p50=%.2f p95=%.2f max=%.2f >20ms=%d >34ms=%d"
                                     + " qAvg=%.2f qMax=%.2f"
                                     + " tvAvg=%.2f tvMax=%.2f tvSwapAvg=%.2f tvSwapMax=%.2f"
-                                    + " pvAvg=%.2f pvMax=%.2f pvSwapAvg=%.2f pvSwapMax=%.2f tvN=%d pvN=%d limit=%d",
+                                    + " pvAvg=%.2f pvMax=%.2f pvSwapAvg=%.2f pvSwapMax=%.2f tvN=%d pvN=%d",
                             fps, n, ivCount > 0 ? sum / 1000000f / ivCount : 0f,
                             p50 / 1000000f, p95 / 1000000f, max / 1000000f, statLong20, statLong34,
                             n > 0 ? statQueueNs / 1000000f / n : 0f, statQueueMaxNs / 1000000f,
@@ -536,7 +496,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                             tvDrawn > 0 ? statTvSwapNs / 1000000f / tvDrawn : 0f, statTvSwapMaxNs / 1000000f,
                             pvDrawn > 0 ? statPvNs / 1000000f / pvDrawn : 0f, statPvMaxNs / 1000000f,
                             pvDrawn > 0 ? statPvSwapNs / 1000000f / pvDrawn : 0f, statPvSwapMaxNs / 1000000f,
-                            tvDrawn, pvDrawn, requestedHz));
+                            tvDrawn, pvDrawn));
                     frames = 0;
                     ivCount = 0;
                     statLong20 = 0;
