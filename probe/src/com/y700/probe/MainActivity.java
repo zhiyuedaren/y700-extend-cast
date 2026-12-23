@@ -97,7 +97,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     Mirror mirror;
     TvPresentation tvPres;
     static final String TVDOCK_TAG = "Y700TvDock";
-    int tvOverlayMode = 0; // 电视宿主UI镜像：0隐藏，1纯桌面Dock，2退出投送确认
+    int tvOverlayMode = 0; // 电视宿主UI镜像：0隐藏，1纯桌面Dock，2退出投送确认，3应用抽屉/任务栏，4 App内长按主页浮出的半透明Dock
+    // App 内长按遥控房子键浮出的电视 Dock：与桌面态共用 CastChrome 实例/焦点/遥测，3秒无操作或 Back 收起；仅预览无电视不浮出。
+    static final long HOME_LONG_PRESS_MS = 600L;
+    static final long TV_FLOAT_DOCK_IDLE_MS = 3000L;
+    static final long HOME_PRESS_STALE_MS = 1600L;
+    boolean tvFloatDockVisible = false;
+    long tvFloatDockUntil = 0L;
+    boolean homePressHeld = false, homeLongFired = false;
+    long homePressDownUptime = 0L;
+    int exitConfirmPrevOwner = OWNER_NONE;
     // 电视端左侧平板音量 OSD：只观察实体音量键+读取真实 Music 流，2秒无继续操作自动消失（含纯桌面Dock模式）。
     static final String TVVOLUME_TAG = "Y700TvVolume";
     static final long TV_VOLUME_OSD_MS = 2000L;
@@ -146,9 +155,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     final BroadcastReceiver remoteHomeReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             if (intent == null || !"com.y700.probe.REMOTE_HOME".equals(intent.getAction())) return;
-            Log.i("Y700Nav", "raw remote HID house key broadcast while casting=" + casting);
             if (!casting) return;
-            performHomeKey("remote HID house key");
+            boolean hasValue = intent.hasExtra("value");
+            int value = intent.getIntExtra("value", 1);
+            Log.i("Y700Nav", "raw remote HID house key broadcast value=" + value + (hasValue ? "" : " legacy")
+                    + " casting=" + casting);
+            if (!hasValue) { performHomeKey("remote HID house key (legacy)"); return; }
+            onRemoteHomeEvent(value, "remote HID house key");
         }
     };
 
@@ -167,6 +180,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }
             if ("com.y700.probe.REMOTE_MENU".equals(action)) {
                 if (!casting || (pointer != null && pointer.active)) return;
+                if (tvFloatDockVisible) return; // 浮出 Dock 期间不误开运行中任务栏，交给 Dock 自己的倒计时/按键
                 int value = intent.getIntExtra("value", -1);
                 handleRawRemoteMenu(value);
                 return;
@@ -178,6 +192,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             // 任务浮层/应用库覆盖层优先：此时实体键已被守护捕获，必须交给宿主面板，不能落到下层VD App。
             if (panel != null && panel.getVisibility() == View.VISIBLE) {
                 handleRawOverlayKey(code, value);
+                return;
+            }
+            // App 内长按主页浮出的电视 Dock 优先于指针/原生路由消费导航/确认/返回键。
+            if (tvFloatDockVisible) {
+                handleRawFloatDockKey(code, value);
                 return;
             }
             AppInputRouter.Route r = AppInputRouter.active();
@@ -620,17 +639,79 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         return super.dispatchKeyEvent(event);
     }
 
-    /** 房子键单按：第二屏全局最高优先级，按下沿触发一次，长按重复/抬手只消费不重复回主页。 */
+    /**
+     * 房子键 down/up 状态机（守护原始监听 + 宿主 KeyEvent 共用，按 homePressHeld 去重）：
+     * 短按（<600ms）抬手才回桌面；按住 >=600ms 若正在 App 内则呼出电视悬浮 Dock（App 画面保持原样）。
+     */
+    void onRemoteHomeEvent(int value, String source) {
+        if (!casting) return;
+        long now = SystemClock.uptimeMillis();
+        if (value == 1) {
+            if (homePressHeld) {
+                if (now - homePressDownUptime < HOME_PRESS_STALE_MS) return; // 同一按下的重复来源/重复节点
+                Log.i("Y700Nav", "HOME stale held state dropped before new press");
+                h.removeCallbacks(homeLongTask);
+                homePressHeld = false;
+                homeLongFired = false;
+            }
+            homePressHeld = true;
+            homeLongFired = false;
+            homePressDownUptime = now;
+            h.removeCallbacks(homeLongTask);
+            h.postDelayed(homeLongTask, HOME_LONG_PRESS_MS);
+            Log.i("Y700Nav", "HOME down source=" + source + " owner=" + OWNER_NAMES[remoteOwner]
+                    + " vdApp=" + vdThirdPartyForeground + " floatDock=" + tvFloatDockVisible
+                    + " softOff=" + softScreenOff);
+        } else if (value == 0) {
+            if (!homePressHeld) return;
+            homePressHeld = false;
+            h.removeCallbacks(homeLongTask);
+            if (homeLongFired) {
+                homeLongFired = false;
+                Log.i("Y700Nav", "HOME up after long press consumed source=" + source);
+                return;
+            }
+            Log.i("Y700Nav", "HOME short press source=" + source + " owner=" + OWNER_NAMES[remoteOwner]
+                    + " vdApp=" + vdThirdPartyForeground + " floatDock=" + tvFloatDockVisible);
+            if (tvFloatDockVisible) hideTvFloatDock("HOME short");
+            performHomeKey(source);
+        }
+    }
+
+    final Runnable homeLongTask = new Runnable() {
+        @Override public void run() {
+            if (!casting || !homePressHeld || homeLongFired) return;
+            homeLongFired = true;
+            boolean inApp = vdThirdPartyForeground || remoteOwner == OWNER_APP;
+            Log.i("Y700Nav", "HOME long press >= " + HOME_LONG_PRESS_MS + "ms source=long inApp=" + inApp
+                    + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground
+                    + " tvReady=" + hasTvOutputNow());
+            if (softScreenOff) {
+                wakeFromSoftScreenOff("HOME long");
+                return;
+            }
+            if (!inApp) return; // 桌面/宿主底栏：长按不动作（短按抬手才回桌面）
+            if (!canShowTvFloatDock()) {
+                Log.i(TVDOCK_TAG, "float dock not shown: tv output unavailable or overlay busy");
+                return;
+            }
+            showTvFloatDock("HOME long");
+        }
+    };
+
+    /** 房子键：按下启动 600ms 长按计时，抬手按短按/长按结果处理；长按重复不重复触发。 */
     boolean handleHomeKey(KeyEvent ev) {
         int kc = ev.getKeyCode();
         // 实测小米蓝牙遥控器房子键经 Generic.kl 映射为 KEYCODE_MOVE_HOME(122, scanCode=102)，不是 KEYCODE_HOME(3)。
         if (kc != KeyEvent.KEYCODE_HOME && kc != KeyEvent.KEYCODE_MOVE_HOME) return false;
         int action = ev.getAction();
-        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
-            Log.i("Y700Nav", "HOME key click -> home mode owner=" + OWNER_NAMES[remoteOwner]
-                    + " vdApp=" + vdThirdPartyForeground + " panel=" + (panel != null && panel.getVisibility() == View.VISIBLE)
-                    + " softOff=" + softScreenOff);
-            performHomeKey("HOME key");
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (ev.getRepeatCount() == 0) onRemoteHomeEvent(1, "HOME key");
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            onRemoteHomeEvent(0, "HOME key");
+            return true;
         }
         return true;
     }
@@ -638,6 +719,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     /** 与底栏主页按钮同一条回收路径：关闭抽屉/任务栏/确认模态，退整理与遥控态，必要时经VD把桌面带回前台。 */
     void performHomeKey(String source) {
         if (!casting) return;
+        if (tvFloatDockVisible) hideTvFloatDock("performHomeKey " + source);
         long nowHome = SystemClock.uptimeMillis();
         if (nowHome - lastHomeExecUptime < 350L) {
             Log.i("Y700Nav", "home mode duplicate within 350ms ignored source=" + source);
@@ -833,22 +915,101 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         syncTvOverlay(false);
     }
 
-    // ---------------- 电视端宿主 UI 镜像：纯桌面才显示悬浮 Dock ----------------
-    /** 0=不画；1=纯桌面常显只读Dock；2=退出确认模态；3=应用抽屉/运行中任务栏只读镜像。 */
+    // ---------------- 电视端宿主 UI 镜像：纯桌面常显 Dock + App 内长按主页浮出半透明 Dock ----------------
+    /** 0=不画；1=纯桌面常显只读Dock；2=退出确认模态；3=应用抽屉/运行中任务栏只读镜像；4=App内长按主页浮出Dock。 */
     int computeTvOverlayMode() {
         if (!casting || chrome == null || softScreenOff) return 0;
         if (chrome.isExitConfirmVisible()) return 2;
         if (panel != null && panel.getVisibility() == View.VISIBLE) return 3;
+        if (tvFloatDockVisible && canShowTvFloatDock()) return 4;
         if (vdThirdPartyForeground) return 0;
         if (remoteOwner == OWNER_TILE || remoteOwner == OWNER_CHROME) return 1;
         return 0;
     }
 
     static String tvOverlayModeName(int m) {
-        return m == 3 ? "app_panel" : (m == 1 ? "dock_desktop" : (m == 2 ? "exit_confirm" : "hidden"));
+        return m == 4 ? "dock_float" : (m == 3 ? "app_panel" : (m == 1 ? "dock_desktop" : (m == 2 ? "exit_confirm" : "hidden")));
     }
 
+    /** App 内悬浮 Dock 的显示条件：正在投送、非黑屏、无面板/确认框、有真实电视输出（仅预览 v1 不浮出）、前台是 VD App。 */
+    boolean canShowTvFloatDock() {
+        return casting && !softScreenOff && chrome != null
+                && !chrome.isExitConfirmVisible()
+                && (panel == null || panel.getVisibility() != View.VISIBLE)
+                && (vdThirdPartyForeground || remoteOwner == OWNER_APP)
+                && hasTvOutputNow();
+    }
+
+    void showTvFloatDock(String source) {
+        if (!canShowTvFloatDock()) {
+            Log.i(TVDOCK_TAG, "float dock SHOW ignored source=" + source + " tvReady=" + hasTvOutputNow()
+                    + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground);
+            return;
+        }
+        boolean first = !tvFloatDockVisible;
+        tvFloatDockVisible = true;
+        tvFloatDockUntil = SystemClock.uptimeMillis() + TV_FLOAT_DOCK_IDLE_MS;
+        if (first) {
+            // 指针模式下浮层期间先挂起指针，并确保遥控器原始键继续回传宿主而不是落到下层 App。
+            if (pointer != null && pointer.active && !pointer.suspended) pointer.suspendForOverlay("float dock");
+            Bridge.send("overlay_capture on");
+        }
+        chrome.showRemoteFocus(3); // 默认焦点：应用
+        h.removeCallbacks(tvFloatDockTick);
+        h.post(tvFloatDockTick);
+        syncTvOverlay(true);
+        Log.i(TVDOCK_TAG, "float dock SHOW source=" + source + " focus=apps idle_ms=" + TV_FLOAT_DOCK_IDLE_MS
+                + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground
+                + " pointer=" + (pointer != null && pointer.active) + " suspended=" + (pointer != null && pointer.suspended));
+        Diag.event("TV_DOCK", "show " + source);
+    }
+
+    void resetTvFloatDockTimer() {
+        if (!tvFloatDockVisible) return;
+        tvFloatDockUntil = SystemClock.uptimeMillis() + TV_FLOAT_DOCK_IDLE_MS;
+    }
+
+    void clearTvFloatDockState(String why) {
+        if (!tvFloatDockVisible) return;
+        tvFloatDockVisible = false;
+        tvFloatDockUntil = 0L;
+        h.removeCallbacks(tvFloatDockTick);
+        if (chrome != null) chrome.hideRemoteFocus();
+        if (pointer != null && pointer.active) {
+            if (pointer.suspended) pointer.resumeAfterOverlay("float dock hide");
+        } else {
+            Bridge.send("overlay_capture off");
+        }
+        Log.i(TVDOCK_TAG, "float dock HIDE reason=" + why + " owner=" + OWNER_NAMES[remoteOwner]
+                + " vdApp=" + vdThirdPartyForeground);
+        Diag.event("TV_DOCK", "hide " + why);
+    }
+
+    void hideTvFloatDock(String why) {
+        if (!tvFloatDockVisible) return;
+        clearTvFloatDockState(why);
+        syncTvOverlay(false);
+    }
+
+    final Runnable tvFloatDockTick = new Runnable() {
+        @Override public void run() {
+            if (!tvFloatDockVisible) return;
+            long now = SystemClock.uptimeMillis();
+            if (now >= tvFloatDockUntil) {
+                hideTvFloatDock("idle " + TV_FLOAT_DOCK_IDLE_MS + "ms");
+                return;
+            }
+            if (!canShowTvFloatDock()) {
+                hideTvFloatDock("no longer valid");
+                return;
+            }
+            invalidateTvOverlayNow();
+            h.postDelayed(this, 40L);
+        }
+    };
+
     void syncTvOverlay(boolean force) {
+        if (tvFloatDockVisible && !canShowTvFloatDock()) clearTvFloatDockState("sync invalid");
         int nm = computeTvOverlayMode();
         boolean changed = nm != tvOverlayMode;
         if (!changed && !force) return;
@@ -988,11 +1149,58 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // VD 桌面的“移除快捷方式”二次确认：遥控打开或手指长按打开，都走同一个模态框。
         DeskActivity dd = DeskActivity.current;
         if (dd != null && dd.desk != null && dd.desk.dialogOpen) return dd.desk.handleRemoveDialogKey(ev);
+        if (tvFloatDockVisible) return handleTvFloatDockKey(ev);
         if (remoteOwner == OWNER_APP) return forwardKeyToVd(ev);
         if (remoteOwner == OWNER_TILE) return handleTileRemoteKey(ev);
         if (remoteOwner == OWNER_CHROME) return handleChromeRemoteKey(ev);
         // NONE / STARTING / RETURNING：启动或回桌面过渡，吞掉导航/确认，避免误触第三方或重复启动。
         return nav;
+    }
+
+    /** App 内浮出 Dock 的宿主键路由：沿用 CastChrome 同一套遥控焦点/OK 状态机；Back 只收起 Dock，返回按钮才转发给 App。 */
+    boolean handleTvFloatDockKey(KeyEvent ev) {
+        int code = ev.getKeyCode(), action = ev.getAction();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                || code == KeyEvent.KEYCODE_VOLUME_MUTE || code == KeyEvent.KEYCODE_POWER) return false;
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return true;
+        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) resetTvFloatDockTimer();
+        if (code == KeyEvent.KEYCODE_BACK) {
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) hideTvFloatDock("back key");
+            return true;
+        }
+        boolean ok = HomeView.isOkKey(code);
+        boolean dir = HomeView.directionOf(code) >= 0;
+        if (ok) return chrome.handleRemoteKey(ev);
+        if (dir) {
+            // 单行 Dock：只左右移动焦点；上下不跨出 Dock，仅续期 3 秒倒计时。
+            if (action == KeyEvent.ACTION_DOWN) chrome.handleRemoteKey(ev);
+            return true;
+        }
+        return true;
+    }
+
+    /** 守护回传的 Linux 原始按键 → Android KeyEvent → 同一套 handleSecondScreenKey（Dock 可见时进入 handleTvFloatDockKey）。 */
+    void handleRawFloatDockKey(int raw, int value) {
+        if (value != 0 && value != 1 && value != 2) return;
+        if (raw == 102 || raw == 172) return; // HOME 由 remoteHomeReceiver 全局状态机处理
+        int code;
+        switch (raw) {
+            case 103: code = KeyEvent.KEYCODE_DPAD_UP; break;
+            case 108: code = KeyEvent.KEYCODE_DPAD_DOWN; break;
+            case 105: code = KeyEvent.KEYCODE_DPAD_LEFT; break;
+            case 106: code = KeyEvent.KEYCODE_DPAD_RIGHT; break;
+            case 28: code = KeyEvent.KEYCODE_DPAD_CENTER; break;
+            case 158: code = KeyEvent.KEYCODE_BACK; break;
+            default:
+                Log.i("Y700Nav", "raw float dock key ignored raw=" + raw + " value=" + value);
+                return;
+        }
+        long now = SystemClock.uptimeMillis();
+        KeyEvent ev = new KeyEvent(now, now, value == 0 ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN,
+                code, value == 2 ? 1 : 0, 0, -1, 0, 0, InputDevice.SOURCE_DPAD);
+        boolean used = handleSecondScreenKey(ev);
+        Log.i("Y700Nav", "raw float dock key raw=" + raw + " value=" + value + " -> keycode=" + code
+                + " used=" + used + " owner=" + OWNER_NAMES[remoteOwner]);
     }
 
     boolean handleTileRemoteKey(KeyEvent ev) {
@@ -1142,8 +1350,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void openCastExitConfirm(String why) {
         castExitBackArmedUntil = 0L;
         remoteTileOkHeld = false;
+        if (tvFloatDockVisible) hideTvFloatDock("exit confirm");
+        exitConfirmPrevOwner = remoteOwner;
         chrome.openExitConfirm();
-        Log.i("Y700Nav", "cast exit confirm requested reason=" + why + "; default=focus_continue");
+        Log.i("Y700Nav", "cast exit confirm requested reason=" + why + "; default=focus_continue prevOwner=" + OWNER_NAMES[exitConfirmPrevOwner]);
     }
 
     /** 真正确认退出投屏后才允许执行原来的断开逻辑；并清理虚拟屏任务。 */
@@ -1160,8 +1370,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void onCastExitCanceled() {
         if (!casting) return;
         castExitBackArmedUntil = 0L;
-        setRemoteOwner(OWNER_CHROME, "exit cast canceled");
-        Log.i("Y700Nav", "cast exit canceled; continue casting owner=chrome");
+        // 从 App 内悬浮 Dock 打开确认框后取消：回到原 App 路由（不留在 chrome），并收起焦点白环。
+        if (exitConfirmPrevOwner == OWNER_APP) {
+            exitConfirmPrevOwner = OWNER_NONE;
+            chrome.hideRemoteFocus();
+            setRemoteOwner(OWNER_APP, "exit cast canceled -> app");
+        } else {
+            exitConfirmPrevOwner = OWNER_NONE;
+            setRemoteOwner(OWNER_CHROME, "exit cast canceled");
+        }
+        Log.i("Y700Nav", "cast exit canceled; continue casting owner=" + OWNER_NAMES[remoteOwner]);
     }
 
     /** 统一 App 路由入口：判定模式并同步切换指针控制器；TV_NATIVE/UNCONFIGURED 不启动指针。 */
@@ -1428,6 +1646,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     void sleepHostNow(String source) {
         if (!casting || screenIsOff) return;
+        if (tvFloatDockVisible) hideTvFloatDock("sleep " + source);
         h.removeCallbacks(castScreenIdle);
         // 纯应用层：全屏纯黑遮罩 + 仅本窗口 brightness=0；系统 Awake，VD/解码/GL 预览/电视输出/触控硬件全部正常。
         // 遥控器电源键、Dock「立即息屏」、2 分钟空闲超时都走这一条路径。
@@ -1563,6 +1782,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     void detachTvPresentation(String why) {
+        if (tvFloatDockVisible) clearTvFloatDockState("tv detached " + why);
         TvPresentation old = tvPres;
         tvPres = null;
         tvDisplayId = -1;
@@ -1595,6 +1815,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         exitCastPrepared = false;
         h.removeCallbacks(menuLongTask);
         menuHeld = false; menuLongFired = false;
+        h.removeCallbacks(homeLongTask);
+        h.removeCallbacks(tvFloatDockTick);
+        homePressHeld = false; homeLongFired = false;
+        tvFloatDockVisible = false; tvFloatDockUntil = 0L;
+        exitConfirmPrevOwner = OWNER_NONE;
         remoteTileOkHeld = false;
         vdThirdPartyForeground = false;
         remoteOwner = OWNER_NONE;
@@ -1658,6 +1883,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         ComposePump.stop();
+        if (tvFloatDockVisible) clearTvFloatDockState("stop casting");
+        h.removeCallbacks(tvFloatDockTick);
+        h.removeCallbacks(homeLongTask);
+        homePressHeld = false; homeLongFired = false;
+        exitConfirmPrevOwner = OWNER_NONE;
         casting = false;
         onlyTvEnabled = false;
         leaveAppRoute("stop_casting");
@@ -1672,6 +1902,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(castTick);
         h.removeCallbacks(castScreenIdle);
         h.removeCallbacks(tvOverlayWatch);
+        tvOverlayMode = 0;
         cancelTvVolumeOsd("stopCasting");
         hideBoostHint("stopCasting");
         restorePanelIfSoftOff("stopCasting");
@@ -1805,18 +2036,21 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 handleDesktopBackExit("dock back button", false);
             } else {
                 castExitBackArmedUntil = 0L;
-                Log.i("Y700Nav", "dock Back forwarded to foreground VD app");
+                Log.i("Y700Nav", "dock Back forwarded to foreground VD app" + (tvFloatDockVisible ? " (float dock)" : ""));
                 Bridge.send("key 4");
+                if (tvFloatDockVisible) hideTvFloatDock("dock back -> app");
             }
         }
 
         @Override
         public void onHome() {
+            if (tvFloatDockVisible) hideTvFloatDock("dock home");
             performHomeKey("chrome home");
         }
 
         @Override
         public void onRecents() {
+            if (tvFloatDockVisible) hideTvFloatDock("dock recents");
             panelReturnHandler = 2;
             chrome.hideRemoteFocus();
             setRemoteOwner(OWNER_CHROME, "open recents panel");
@@ -1826,6 +2060,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onApps() {
+            if (tvFloatDockVisible) hideTvFloatDock("dock apps");
             panelReturnHandler = 3;
             chrome.hideRemoteFocus();
             setRemoteOwner(OWNER_CHROME, "open apps panel");
@@ -1835,20 +2070,22 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onRotateUi() {
-            setRemoteOwner(OWNER_CHROME, "chrome rotate");
+            if (tvFloatDockVisible) resetTvFloatDockTimer();
+            else setRemoteOwner(OWNER_CHROME, "chrome rotate");
             toggleUiOrientation();
         }
 
         @Override
         public void onSleepNow() {
-            setRemoteOwner(OWNER_CHROME, "chrome sleep");
+            if (!tvFloatDockVisible) setRemoteOwner(OWNER_CHROME, "chrome sleep");
             sleepHostNow(true);
         }
 
         @Override
         public void onHdmiBoost() {
             // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→+15→+18→关；发给 root 守护实际配置全局 LoudnessEnhancer 目标增益。
-            setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
+            if (tvFloatDockVisible) resetTvFloatDockTimer();
+            else setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
             int prev = hdmiBoostDb;
             int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : (hdmiBoostDb == 12 ? 15 : (hdmiBoostDb == 15 ? 18 : 0)))));
             hdmiBoostDb = next;
@@ -1864,7 +2101,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onBypassToggle() {
-            setRemoteOwner(OWNER_CHROME, "chrome bypass");
+            if (tvFloatDockVisible) resetTvFloatDockTimer();
+            else setRemoteOwner(OWNER_CHROME, "chrome bypass");
             long now = SystemClock.uptimeMillis();
             if (now < bypassPendingUntil) {
                 log("bypass toggle ignored: pending");
@@ -1889,7 +2127,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 refreshOnlyTvUi("ignored");
                 return;
             }
-            setRemoteOwner(OWNER_CHROME, "chrome only tv");
+            if (tvFloatDockVisible) resetTvFloatDockTimer();
+            else setRemoteOwner(OWNER_CHROME, "chrome only tv");
             onlyTvEnabled = !onlyTvEnabled;
             log("onlyTv -> " + (onlyTvEnabled ? "ON (pause tablet preview)" : "OFF (resume tablet preview)"));
             refreshOnlyTvUi("button");
@@ -2452,6 +2691,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     @Override
     protected void onDestroy() {
         ComposePump.stop();
+        if (tvFloatDockVisible) clearTvFloatDockState("onDestroy");
+        h.removeCallbacks(tvFloatDockTick);
+        h.removeCallbacks(homeLongTask);
         h.removeCallbacks(castTick);
         h.removeCallbacks(homeTick);
         h.removeCallbacks(castScreenIdle);
@@ -2604,7 +2846,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     // ---------------- 电视端 Presentation ----------------
     /**
      * 电视输出专用只读覆盖层：画在 Mirror 的 SurfaceView 之上，只调用 CastChrome 的纯绘制方法。
-     * 不接收触摸/焦点，不复制任何业务状态；纯桌面才画悬浮 Dock，退出确认模态单独可见。
+     * 不接收触摸/焦点，不复制任何业务状态；纯桌面画常驻 Dock，App 内长按主页浮出半透明 Dock（带3秒倒计时线），
+     * 抽屉/任务栏与退出确认模态单独可见。不进入 VD/Mirror、不改 App 布局或暂停预览。
      */
     class TvDockOverlay extends View {
         TvDockOverlay(Context c) {
@@ -2628,6 +2871,14 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 if (mode == 3 && panel != null) {
                     // 抽屉/任务栏最高优先：无论底层是纯桌面还是App前台，都在电视全屏显示同一份面板。
                     panel.drawTvOverlay(canvas, w, h);
+                } else if (mode == 4) {
+                    // App 内长按主页浮出的半透明 Dock：同一 CastChrome 实例/焦点/遥测，底部细线为剩余 3 秒倒计时。
+                    float remain = 0f;
+                    if (tvFloatDockUntil > 0L) {
+                        remain = Math.max(0f, Math.min(1f,
+                                (tvFloatDockUntil - SystemClock.uptimeMillis()) / (float) TV_FLOAT_DOCK_IDLE_MS));
+                    }
+                    chrome.drawTvFloatDock(canvas, w, h, remain);
                 } else if (mode == 1) {
                     chrome.drawTvDock(canvas, w, h);
                 }

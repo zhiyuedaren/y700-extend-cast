@@ -23,7 +23,8 @@ import java.util.Locale;
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
  *      右侧：声音增强 / 仅电视 / 翻转界面 / 立即息屏 / 断开（94/94/86/82/84×78）；仅电视为受HDMI可用性约束的资源开关
- * 电视端不复用宿主触摸实例；仅纯桌面时由 TvDockOverlay 调用只读 drawTvDock 镜像到底部，其余时候保持纯 16:9 满屏。
+ * 电视端不复用宿主触摸实例；纯桌面由 TvDockOverlay 调用只读 drawTvDock 镜像到底部，App 内长按主页由 drawTvFloatDock
+ * 画半透明浮出 Dock（共用同一实例/焦点/遥测 + 3秒倒计时线），其余时候保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
     public interface Listener {
@@ -797,19 +798,32 @@ public class CastChrome extends View {
     }
 
     private void drawTvDock1920(Canvas c) {
-        // 底部渐变遮罩：只在纯桌面覆盖层中让桌面自然压暗，不进入 Mirror、不改平板预览。
-        Paint scrim = U.fill(0xFFFFFFFF);
-        scrim.setShader(new LinearGradient(0, 800f, 0, 1080f,
-                new int[]{0x00020807, 0x52020807, 0xEC020807}, new float[]{0f, 0.47f, 1f}, Shader.TileMode.CLAMP));
-        c.drawRect(0, 800f, 1920f, 1080f, scrim);
+        drawTvDock1920(c, false, 1f);
+    }
+
+    /**
+     * 电视端 Dock 只读镜像（1920×1080 设计坐标）。
+     * floating=false：纯桌面常驻态（底部渐变遮罩 + 深墨绿胶囊）。
+     * floating=true：App 内长按主页浮出态（无全屏遮罩，胶囊约 72% 不透明让 App 画面透出，底部细线为 3 秒倒计时）。
+     */
+    private void drawTvDock1920(Canvas c, boolean floating, float remainFrac) {
+        if (!floating) {
+            // 底部渐变遮罩：只在纯桌面覆盖层中让桌面自然压暗，不进入 Mirror、不改平板预览。
+            Paint scrim = U.fill(0xFFFFFFFF);
+            scrim.setShader(new LinearGradient(0, 800f, 0, 1080f,
+                    new int[]{0x00020807, 0x52020807, 0xEC020807}, new float[]{0f, 0.47f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 800f, 1920f, 1080f, scrim);
+        }
 
         final float L = 28f, T = 938f, W = 1864f, H = 122f, R = 25f;
-        // 轻微青玉外辉 + 深墨绿悬浮胶囊。
-        U.rr(c, L - 4f, T - 4f, W + 8f, H + 8f, R + 4f, U.stroke(0x154ADEA8, 9f));
-        U.rr(c, L, T, W, H, R, U.fill(0xF40B1814));
-        U.rr(c, L + 1f, T + 1f, W - 2f, H - 2f, R - 1f, U.stroke(0x4A8DF4D1, 1.3f));
+        // 轻微青玉外辉 + 深墨绿悬浮胶囊；App 内浮出态半透明（约 72% 不透明）不完全遮挡下层画面。
+        U.rr(c, L - 4f, T - 4f, W + 8f, H + 8f, R + 4f,
+                U.stroke(floating ? 0x1F4ADEA8 : 0x154ADEA8, 9f));
+        U.rr(c, L, T, W, H, R, U.fill(floating ? 0xBA0B1814 : 0xF40B1814));
+        U.rr(c, L + 1f, T + 1f, W - 2f, H - 2f, R - 1f,
+                U.stroke(floating ? 0x5C8DF4D1 : 0x4A8DF4D1, 1.3f));
         // 顶边一条极淡高光，模拟玻璃边缘。
-        c.drawRect(L + 34f, T + 2f, L + W - 34f, T + 2.7f, U.fill(0x20DCFFF1));
+        c.drawRect(L + 34f, T + 2f, L + W - 34f, T + 2.7f, U.fill(floating ? 0x26DCFFF1 : 0x20DCFFF1));
 
         final float bt = 952f, bh = 94f;
         RectF[] tr = new RectF[9];
@@ -846,13 +860,37 @@ public class CastChrome extends View {
         drawTvRemoteFocus(c, tr[6], 7);
         drawTvRemoteFocus(c, tr[7], 8);
         drawTvRemoteFocus(c, tr[8], 6);
+
+        if (floating) {
+            // 浮出态底部青玉细线：剩余 3 秒自动隐藏倒计时（随宿主 40ms tick 重绘）。
+            float bx0 = L + 28f, bx1 = L + W - 28f, by = T + H - 6.5f;
+            U.rr(c, bx0, by, bx1 - bx0, 3f, 1.5f, U.fill(0x24FFFFFF));
+            float r = Math.max(0f, Math.min(1f, remainFrac));
+            if (r > 0f) {
+                float fw = Math.max(3f, (bx1 - bx0) * r);
+                Paint cp = U.fill(JADE);
+                cp.setShader(new LinearGradient(bx0, 0, bx0 + fw, 0,
+                        new int[]{0xFF27B985, 0xFF7BEBC2}, null, Shader.TileMode.CLAMP));
+                U.rr(c, bx0, by, fw, 3f, 1.5f, cp);
+            }
+        }
     }
 
     /** 电视端只读 Dock 正常桌面态。 */
     public void drawTvDock(Canvas c, int w, int h) {
         if (!tvCanvasBegin(c, w, h)) return;
         try {
-            drawTvDock1920(c);
+            drawTvDock1920(c, false, 1f);
+        } finally {
+            c.restore();
+        }
+    }
+
+    /** App 内长按主页浮出的半透明 Dock：与桌面态共用同一实例/焦点/遥测/开关，remainFrac=剩余隐藏时间比例。 */
+    public void drawTvFloatDock(Canvas c, int w, int h, float remainFrac) {
+        if (!tvCanvasBegin(c, w, h)) return;
+        try {
+            drawTvDock1920(c, true, remainFrac);
         } finally {
             c.restore();
         }

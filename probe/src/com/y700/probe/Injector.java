@@ -804,12 +804,17 @@ public class Injector {
             broadcastRemote(m);
             if (value == 1) log("remote HID menu raw code=" + code + " node=" + path + " -> broadcast REMOTE_MENU");
         }
-        if (value == 1 && (code == 102 || code == 172)) {
-            long now = SystemClock.uptimeMillis();
-            if (now - lastRemoteHomeRawUptime < 250L) return;
-            lastRemoteHomeRawUptime = now;
-            log("remote HID house raw code=" + code + " node=" + path + " name=" + label + " -> broadcast REMOTE_HOME");
-            broadcastRemote(new android.content.Intent("com.y700.probe.REMOTE_HOME"));
+        if ((code == 102 || code == 172) && (value == 0 || value == 1)) {
+            if (value == 1) {
+                long now = SystemClock.uptimeMillis();
+                if (now - lastRemoteHomeRawUptime < 250L) return;
+                lastRemoteHomeRawUptime = now;
+            }
+            log("remote HID house raw code=" + code + " value=" + value + " node=" + path + " name=" + label + " -> broadcast REMOTE_HOME");
+            // 同时广播按下(1)/抬手(0)：App 侧据此区分短按回桌面与长按>=600ms 呼出电视悬浮 Dock。
+            android.content.Intent hi = new android.content.Intent("com.y700.probe.REMOTE_HOME");
+            hi.putExtra("value", value);
+            broadcastRemote(hi);
         }
     }
 
