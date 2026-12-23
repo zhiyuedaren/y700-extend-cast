@@ -117,7 +117,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     View blackoutView;
     float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
-    int hdmiBoostDb = 0; // HDMI 声音增强档位 UI：0/3/6/9/12 dB；当前仅界面原型，音频效果器尚未接入
+    int hdmiBoostDb = 0; // HDMI 声音增强档位：0/3/6/9/12 dB，投送时发给 root 守护配置全局 LoudnessEnhancer 目标增益
 
     long touchDownTime = 0;
 
@@ -1522,6 +1522,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         Bridge.connect(getApplicationContext());
         // 请守护进程把它的 Binder 交过来（用于创建受信任虚拟屏）
         Bridge.send("need_binder");
+        // 沿用上次保存的 HDMI 增强档位；守护仅在检测到 HDMI 音频输出时实际启用，拔出自动旁路。
+        if (hdmiBoostDb > 0) Bridge.send("hdmi_boost " + hdmiBoostDb);
         casting = true;
         leaveAppRoute("start_casting");
         castExitBackArmedUntil = 0L;
@@ -1608,6 +1610,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         cursorView.setVisibility(View.GONE);
         final int oldVd = vdId;
         if (oldVd > 0) Bridge.send("vd_clean " + oldVd);
+        Bridge.send("hdmi_boost 0");
         Bridge.send("id -1");
         Mirror m = mirror;
         mirror = null;
@@ -1752,14 +1755,17 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onHdmiBoost() {
-            // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→关；当前仅 UI 档位与偏好保存，音频效果器待接入。
+            // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→关；发给 root 守护实际配置全局 LoudnessEnhancer 目标增益。
             setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
             int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : 0)));
             hdmiBoostDb = next;
             prefs.edit().putInt("hdmi_boost_db", next).apply();
             chrome.setHdmiBoostDb(next);
-            Log.i("Y700Boost", "HDMI boost UI select db=" + next + " (prototype; audio effect not wired)");
-            toast(next == 0 ? "HDMI 声音增强已关闭" : "HDMI 声音增强 +" + next + " dB（界面预览）");
+            Bridge.send("hdmi_boost " + next);
+            boolean hdmi = findExternal() != null;
+            Log.i("Y700Boost", "HDMI boost select db=" + next + " ext=" + hdmi);
+            toast(next == 0 ? "HDMI 声音增强已关闭"
+                    : ("HDMI 声音增强 +" + next + " dB" + (hdmi ? "" : "（接 HDMI 后生效）")));
         }
 
         @Override

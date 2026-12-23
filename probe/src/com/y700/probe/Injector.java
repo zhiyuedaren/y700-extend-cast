@@ -61,6 +61,127 @@ public class Injector {
     static volatile int savedPanelBacklight = -1;
     static volatile boolean blWatchStarted = false;
 
+    // ---------------- HDMI 声音增强：全局响度增强（AOSP LoudnessEnhancer 目标增益） ----------------
+    // App 只发目标档位 hdmi_boost <dB>；守护在检测到 HDMI 音频输出时把 LoudnessEnhancer 挂到全局输出混音(session 0)。
+    // 仅影响 HDMI 输出路径，退出投送 / FIFO 断开 / HDMI 拔出时销毁效果器还原。
+    static final Object AUDIO_BOOST_LOCK = new Object();
+    static final String AUDIO_BOOST_TAG = "Y700Boost";
+    static volatile int audioBoostDb = 0;
+    static android.media.audiofx.LoudnessEnhancer audioBoostFx;
+    static int audioBoostAppliedDb = -1;
+    static boolean audioBoostRouteHdmi = false;
+    static boolean audioBoostWatchStarted = false;
+
+    static void boostLog(String s) {
+        Log.i(AUDIO_BOOST_TAG, s);
+        System.out.println("audio_boost " + s);
+    }
+
+    static boolean hasHdmiAudioOutput() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager)
+                    ctx().getSystemService(android.content.Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == android.media.AudioDeviceInfo.TYPE_HDMI
+                        || t == android.media.AudioDeviceInfo.TYPE_HDMI_ARC
+                        || t == android.media.AudioDeviceInfo.TYPE_HDMI_EARC) return true;
+            }
+        } catch (Throwable t) {
+            boostLog("route err " + t);
+        }
+        return false;
+    }
+
+    /** 创建 AOSP LoudnessEnhancer：目标增益 mB（+3 dB = 300 mB）；实测对稳态正弦为线性增益，高增益遇大峰值可能削波。 */
+    static android.media.audiofx.LoudnessEnhancer createAudioBoostFx(int db) throws Exception {
+        android.media.audiofx.LoudnessEnhancer fx =
+                new android.media.audiofx.LoudnessEnhancer(0);
+        fx.setTargetGain(db * 100);
+        int en = fx.setEnabled(true);
+        boostLog("fx created LoudnessEnhancer db=" + db + " targetGainMb=" + fx.getTargetGain()
+                + " setEnabled=" + en);
+        return fx;
+    }
+
+    /** 设置目标增强档位（0=关）；立即尝试应用，之后由 1 秒巡检根据 HDMI 路由变化自动启停。 */
+    static void setAudioBoostDb(int db) {
+        if (db != 0 && db != 3 && db != 6 && db != 9 && db != 12) db = 0;
+        synchronized (AUDIO_BOOST_LOCK) {
+            audioBoostDb = db;
+        }
+        boostLog("requested db=" + db);
+        applyAudioBoost("cmd");
+        startAudioBoostWatch();
+    }
+
+    static void resetAudioBoost(String why) {
+        synchronized (AUDIO_BOOST_LOCK) {
+            audioBoostDb = 0;
+            releaseAudioBoostLocked(why);
+        }
+    }
+
+    static void releaseAudioBoostLocked(String why) {
+        android.media.audiofx.LoudnessEnhancer fx = audioBoostFx;
+        audioBoostFx = null;
+        audioBoostAppliedDb = -1;
+        audioBoostRouteHdmi = false;
+        if (fx != null) {
+            try { fx.setEnabled(false); } catch (Throwable ignored) { }
+            try { fx.release(); } catch (Throwable ignored) { }
+            boostLog("fx released why=" + why);
+        }
+    }
+
+    static void applyAudioBoost(String why) {
+        synchronized (AUDIO_BOOST_LOCK) {
+            int db = audioBoostDb;
+            boolean hdmi = hasHdmiAudioOutput();
+            if (db <= 0 || !hdmi) {
+                if (audioBoostFx != null || audioBoostRouteHdmi != hdmi) {
+                    boostLog("bypass why=" + why + " requestedDb=" + db + " hdmi=" + hdmi);
+                }
+                releaseAudioBoostLocked(why + (db > 0 ? "_no_hdmi" : "_off"));
+                return;
+            }
+            try {
+                if (audioBoostFx == null) {
+                    audioBoostFx = createAudioBoostFx(db);
+                    audioBoostAppliedDb = db;
+                    audioBoostRouteHdmi = true;
+                    boostLog("APPLIED db=" + db + " hdmi=" + hdmi + " why=" + why);
+                } else if (audioBoostAppliedDb != db) {
+                    audioBoostFx.setTargetGain(db * 100);
+                    audioBoostFx.setEnabled(true);
+                    audioBoostAppliedDb = db;
+                    boostLog("UPDATED db=" + db + " hdmi=" + hdmi + " why=" + why
+                            + " targetGainMb=" + audioBoostFx.getTargetGain());
+                }
+            } catch (Throwable t) {
+                boostLog("apply FAILED db=" + db + " why=" + why + " err=" + t);
+                releaseAudioBoostLocked("apply_failed");
+            }
+        }
+    }
+
+    static void startAudioBoostWatch() {
+        if (audioBoostWatchStarted) return;
+        audioBoostWatchStarted = true;
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(1000);
+                    if (audioBoostDb > 0 || audioBoostFx != null) applyAudioBoost("watch");
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "y700-audio-boost");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static boolean probeProcessAlive() {
         Process pr = null;
         try {
@@ -960,6 +1081,7 @@ public class Injector {
         startPerf(f.getParentFile());
         startRemoteHomeMonitor();
         startPowerKeyMonitor();
+        startAudioBoostWatch();
         if (SYSTEM_HANGUP_ENABLED) {
             startHangupWatchdog();
             log("power policy: SYSTEM HANGUP ENABLED (backup HAL route)");
@@ -983,6 +1105,7 @@ public class Injector {
                     }
                 }
                 log("fifo closed");
+                resetAudioBoost("fifo_closed");
                 setSoftwareRemoteCapture(false);
                 setRemoteGrab(false);
                 imeOff();
@@ -1042,9 +1165,12 @@ public class Injector {
                 if (SYSTEM_HANGUP_ENABLED) hangupArm();
                 else setSoftwareRemoteCapture(true); // 默认：投送期间禁用遥控器进框架，原始键交给 App 做软件假息屏/原生路由
             } else {
+                resetAudioBoost("id_le0");
                 setSoftwareRemoteCapture(false);
                 if (SYSTEM_HANGUP_ENABLED) hangupDisarm();
             }
+        } else if (cmd.equals("hdmi_boost") && p.length >= 2) {
+            setAudioBoostDb(Integer.parseInt(p[1]));
         } else if (cmd.equals("input_mode") && p.length >= 2) {
             boolean pointer = "pointer".equals(p[1]);
             log("input_mode=" + p[1] + " remoteGrab=" + pointer);
@@ -1568,6 +1694,7 @@ public class Injector {
     /** 首页确认彻底退出：先结束当前虚拟屏上打开的全部应用任务，再释放虚拟屏；宿主进程由 App 结束。 */
     static void exitCleanup() {
         new Thread(() -> {
+            resetAudioBoost("exit_cleanup");
             setSoftwareRemoteCapture(false);
             hangupHardReset(); // 彻底退出：先还原电源策略与面板，再清理虚拟屏
             int id = activeVdId;

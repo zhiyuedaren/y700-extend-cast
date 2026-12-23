@@ -22,7 +22,7 @@ import java.util.Locale;
  *  - y=900..1002（对应真机 194px 高）是整块石墨底控制台，只有一行，全部垂直居中：
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
- *      右侧：声音增强 / 翻转界面 / 立即息屏 / 断开（96/90/82/88×78）；声音增强当前仅 UI 档位原型，音频效果器待接入
+ *      右侧：声音增强 / 翻转界面 / 立即息屏 / 断开（96/90/82/88×78）；声音增强档位由 root 守护实际应用
  * 电视端不复用宿主触摸实例；仅纯桌面时由 TvDockOverlay 调用只读 drawTvDock 镜像到底部，其余时候保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
@@ -56,7 +56,7 @@ public class CastChrome extends View {
     int gpu = -1, cpu = -1;
     int bypass = -1; // 1=旁路充电已开启，0=未开启，-1=未知
     long memUsed = 0, memTotal = 0;
-    int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12 dB）；仅 UI 档位状态，音频效果器待接入
+    int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12 dB）；root 守护在 HDMI 输出时实际启用 LoudnessEnhancer 目标增益
 
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
@@ -168,7 +168,7 @@ public class CastChrome extends View {
         rBoost.set(rRotate.left - gapR - 96f, top, rRotate.left - gapR, top + h);
     }
 
-    /** HDMI 声音增强档位（dB）：0=关，其他为前级增益；只更新 UI 状态。 */
+    /** HDMI 声音增强档位（dB）：0=关，其他为发往守护的 LoudnessEnhancer 目标增益；只更新 UI 状态。 */
     public void setHdmiBoostDb(int db) {
         if (this.hdmiBoostDb != db) {
             this.hdmiBoostDb = db;
