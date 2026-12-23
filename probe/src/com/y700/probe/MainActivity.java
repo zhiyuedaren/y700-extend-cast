@@ -78,6 +78,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     static final long POINTER_HINT_FADE_OUT_MS = 130L;
     TextView pointerHintView;
     int pointerHintSeq = 0;
+    // 声音增强档位提示：独立单例浮层，连续切换直接覆盖文字并重置2秒寿命，不走系统Toast队列。
+    static final long BOOST_HINT_TOTAL_MS = 2000L;
+    static final long BOOST_HINT_FADE_OUT_MS = 150L;
+    TextView boostHintView;
+    int boostHintSeq = 0;
     DisplayManager dm;
     SharedPreferences prefs;
 
@@ -400,6 +405,33 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         } catch (Throwable t) {
             pointerHintView = null;
             log("pointerHintView init fail " + t);
+        }
+        try {
+            float d = getResources().getDisplayMetrics().density;
+            boostHintView = new TextView(this);
+            boostHintView.setTextColor(0xFFF2FFF8);
+            boostHintView.setTextSize(17f);
+            boostHintView.setTypeface(Typeface.DEFAULT_BOLD);
+            boostHintView.setGravity(Gravity.CENTER);
+            boostHintView.setPadding(Math.round(26f * d), Math.round(12f * d), Math.round(26f * d), Math.round(12f * d));
+            boostHintView.setSingleLine(true);
+            boostHintView.setElevation(12f * d);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xF2121F1A);
+            bg.setCornerRadius(26f * d);
+            bg.setStroke(Math.max(1, Math.round(1.2f * d)), 0xCC4ADEA8);
+            boostHintView.setBackground(bg);
+            boostHintView.setClickable(false);
+            boostHintView.setFocusable(false);
+            boostHintView.setVisibility(View.GONE);
+            boostHintView.setAlpha(0f);
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            blp.bottomMargin = Math.round(112f * d);
+            root.addView(boostHintView, blp);
+        } catch (Throwable t) {
+            boostHintView = null;
+            log("boostHintView init fail " + t);
         }
         applyKeepScreenOn();
         hideSystemBars();
@@ -1604,6 +1636,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(castScreenIdle);
         h.removeCallbacks(tvOverlayWatch);
         cancelTvVolumeOsd("stopCasting");
+        hideBoostHint("stopCasting");
         restorePanelIfSoftOff("stopCasting");
         releaseCastWakeLock();
         panel.setVisibility(View.GONE);
@@ -1765,7 +1798,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             Bridge.send("hdmi_boost " + next);
             boolean hdmi = findExternal() != null;
             Log.i("Y700Boost", "HDMI boost select db=" + next + " ext=" + hdmi);
-            toast(next == 0 ? "HDMI 声音增强已关闭"
+            boostHint(next == 0 ? "HDMI 声音增强已关闭"
                     : ("HDMI 声音增强 +" + next + " dB" + (hdmi ? "" : "（接 HDMI 后生效）")));
         }
 
@@ -2303,6 +2336,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.removeCallbacks(castScreenIdle);
         h.removeCallbacks(tvOverlayWatch);
         cancelTvVolumeOsd("onDestroy");
+        hideBoostHint("onDestroy");
         restorePanelIfSoftOff("onDestroy");
         releaseCastWakeLock();
         try {
@@ -2364,6 +2398,53 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }).start();
         }
     };
+
+    final Runnable boostHintHide = new Runnable() {
+        @Override public void run() {
+            final int seq = ++boostHintSeq;
+            TextView v = boostHintView;
+            if (v == null) return;
+            v.animate().cancel();
+            Log.i("Y700Hint", "boost hint fade seq=" + seq + " hold_ms=" + (BOOST_HINT_TOTAL_MS - BOOST_HINT_FADE_OUT_MS) + " fade_out_ms=" + BOOST_HINT_FADE_OUT_MS);
+            v.animate().alpha(0f).setDuration(BOOST_HINT_FADE_OUT_MS).withEndAction(new Runnable() {
+                @Override public void run() {
+                    if (seq == boostHintSeq && boostHintView != null) {
+                        boostHintView.setVisibility(View.GONE);
+                        boostHintView.setAlpha(0f);
+                        Log.i("Y700Hint", "boost hint hidden seq=" + seq + " total_ms=" + BOOST_HINT_TOTAL_MS);
+                    }
+                }
+            }).start();
+        }
+    };
+
+    /** 声音增强档位提示：单例浮层直接覆盖文字、立即显示并重置计时；保持1.85秒后150ms淡出，总寿命2秒。 */
+    void boostHint(String s) {
+        TextView v = boostHintView;
+        if (v == null) {
+            toast(s);
+            return;
+        }
+        int seq = ++boostHintSeq;
+        boolean wasVisible = v.getVisibility() == View.VISIBLE;
+        h.removeCallbacks(boostHintHide);
+        v.animate().cancel();
+        v.setText(s);
+        v.setVisibility(View.VISIBLE);
+        v.setAlpha(1f);
+        h.postDelayed(boostHintHide, BOOST_HINT_TOTAL_MS - BOOST_HINT_FADE_OUT_MS);
+        Log.i("Y700Hint", "boost hint show seq=" + seq + " replaced=" + wasVisible + " total_ms=" + BOOST_HINT_TOTAL_MS + " text=" + s);
+    }
+
+    void hideBoostHint(String why) {
+        if (boostHintView == null) return;
+        ++boostHintSeq;
+        h.removeCallbacks(boostHintHide);
+        boostHintView.animate().cancel();
+        boostHintView.setAlpha(0f);
+        boostHintView.setVisibility(View.GONE);
+        Log.i("Y700Hint", "boost hint hidden immediately why=" + why);
+    }
 
     /** 指针模式短提示：约0.85秒开始淡出，总寿命约1.05秒；新提示直接覆盖同一浮层，不排队。 */
     void pointerHint(String s) {
