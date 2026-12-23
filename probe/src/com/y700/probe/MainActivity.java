@@ -1651,6 +1651,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     void stopCasting(String msg) {
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
+        ComposePump.stop();
         casting = false;
         onlyTvEnabled = false;
         leaveAppRoute("stop_casting");
@@ -1754,6 +1755,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             VdGuard.setVdId(id);
             log("VD_READY id=" + id);
             Bridge.send("id " + id);
+            // 合成泵：在虚拟屏上挂 1x1 透明重绘层，逼 SF 每个 vsync 都合成，避免纯视频（如 25fps）时漏拍
+            ComposePump.start(getApplicationContext(), id);
             // 不改系统默认输入法：虚拟屏的输入框会直接弹出用户当前的输入法（微信 / ZUI 自带等）
             updateChrome();
             h.postDelayed(() -> {
@@ -2407,6 +2410,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     protected void onDestroy() {
+        ComposePump.stop();
         h.removeCallbacks(castTick);
         h.removeCallbacks(homeTick);
         h.removeCallbacks(castScreenIdle);

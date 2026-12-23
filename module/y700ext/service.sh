@@ -17,6 +17,8 @@ done
 
 # ZUI 的“读取应用列表”权限（应用面板/桌面需要），root 直接放行
 /system/bin/appops set com.y700.probe GET_INSTALLED_APP allow >/dev/null 2>&1
+# 合成泵覆盖层（虚拟屏上 1x1 透明重绘层，防 SF 按需合成漏拍）需要悬浮窗权限
+/system/bin/appops set com.y700.probe SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
 
 APK=/data/adb/modules/y700ext/app/Y700Probe.apk
 start_daemon() {
@@ -35,6 +37,7 @@ start_daemon
       start_daemon
     fi
     appops get com.y700.probe GET_INSTALLED_APP 2>/dev/null | grep -q 'allow' || appops set com.y700.probe GET_INSTALLED_APP allow >/dev/null 2>&1
+    appops get com.y700.probe SYSTEM_ALERT_WINDOW 2>/dev/null | grep -q 'allow' || appops set com.y700.probe SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
     cur=$(cat /sys/class/drm/card0-DP-1/status 2>/dev/null)
     if [ "$cur" = "connected" ] && [ "$last" != "connected" ]; then
       /system/bin/input keyevent 224 >/dev/null 2>&1

@@ -308,6 +308,14 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 - 根因：播放中反复 `release()`/重建全局 `LoudnessEnhancer`，新实例有时未作用于当前活动输出链路；旧实现档位0、FIFO断开即销毁，导致“有效但不灵”。验证方式：持续13s正弦，播放中途用 `hdmi_boost` 切两轮 0→3→6→9→12→15→18→0，检查 `dumpsys media.audio_flinger` 的 AudioOut_1D 信号功率。
 - [Injector.java](probe/src/com/y700/probe/Injector.java) 改为常驻效果器：HDMI 路由存在时巡检提前创建目标0mB透明实例；档位0/FIFO关闭只 `setTargetGain(0)` 并保持启用；只有 HDMI 路由消失、应用失败或守护退出才 `release()`，回插自动重建。日志 `ATTACHED/UPDATED ... enableRc=`；实测常驻目标0与无增强基线一致(-53.5dB)，两轮完整递增输出相对基线依次 +9/+12/+15/+18→0→+3/+6/+9/+12/+15/+18dB 均准确生效。
 
+### 5.4 12-23：虚拟屏合成泵（修复 25fps 等非整除内容纯视频严重掉帧）
+
+- **现象与定位**：VD 30Hz 或 60Hz、仅预览、Filmly（libVLC）播 25fps 纯视频时，Mirror 每秒只收到约 5fps（30Hz，帧间隔 p50=200ms，33/66/100/200ms 全落在 vsync 网格）或 16.7fps（60Hz，p50≈83ms，33/50/67/82/116ms）；同时 SF 里 VLC 层 `bbq-wrapper` 稳定 25fps、Filmly UI 层静止。一旦拉起播放器菜单（UI 层 >100fps 持续重绘），Mirror 立刻满拍（30/60fps）；60fps 片源与两种 vsync 都整除，始终稳定。结论：SurfaceFlinger 对虚拟屏的按需合成在“单视频层 + 非整除内容节奏”下漏拍，交付给捕获 Surface 的帧本身只有 1/4（30Hz）或 2/3（60Hz）；不在 Mirror 取帧/双路渲染（GL 线程 90% 空闲，收到几帧画几帧），与 VD 刷新率无关（30/60Hz 同病）。
+- **修复（App 侧最小改动）**：新增 `ComposePump.java`，在 VD 的 Display 上 `WindowManager.addView` 一个 1×1、alpha≈1/255（0x01000000）、`TYPE_APPLICATION_OVERLAY` 的透明层（`FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE | FLAG_NOT_TOUCH_MODAL | FLAG_LAYOUT_NO_LIMITS`，SF 图层名 `y700-compose-pump`），主线程每 8ms `invalidate()` 逼 SF 每个 vsync 都合成虚拟屏；对 VD 上的第三方 App 无感、不抢焦点、不可触。`MainActivity.onVdReady` 启动，`stopCasting` / `onDestroy` 停止。
+- **权限**：`AndroidManifest.xml` 增加 `SYSTEM_ALERT_WINDOW`；`service.sh` 开机及守护循环 `appops set com.y700.probe SYSTEM_ALERT_WINDOW allow`（package 未声明该权限时 `appops set` 不生效；已实测 `appops get` 为 allow）。
+- **真机验证（12-23，仅预览）**：60Hz+合成泵：纯视频（UI 层静止）→ 开菜单 → 收菜单全程 Mirror 59.7–60.6fps、p50 16.5–16.8ms（无泵对照：纯视频 16.7fps/p50=83ms）；30Hz+合成泵：纯视频（UI 层静止）→ 开菜单 → 收菜单全程 30.0fps、p50≈33.3ms（无泵对照：5fps/p50=200ms）。日志留档 `tmp/pump_60hz.log`、`tmp/pump_30hz.log`。
+- **代价**：投送期间 SF 每 vsync 合成一次，合成器/GPU 功耗较按需略增（1×1 层自身绘制开销近零）；静态画面也保持合成。
+
 ## 6. 当前状态、未验证项与待办（接手重点）
 
 ### A. 已实现并验证过的主要功能（12-16 ～ 12-19）
