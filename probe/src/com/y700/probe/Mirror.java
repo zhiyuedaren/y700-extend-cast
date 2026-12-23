@@ -33,7 +33,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         void onLog(String msg);
     }
 
-    public final int W, H, DPI;
+    public final int W, H, DPI, requestedHz;
     final DisplayManager dm;
     final Listener listener;
     final HandlerThread ht;
@@ -86,7 +86,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     long statPvNs = 0, statPvMaxNs = 0, statPvSwapNs = 0, statPvSwapMaxNs = 0;
     long lastSwapNs = 0;
     int statLong20 = 0, statLong34 = 0;
-    int tvDrawn = 0, pvDrawn = 0; // 当前统计窗口内实际提交到两路的帧数（限帧跳过的不计）
+    int tvDrawn = 0, pvDrawn = 0; // 当前统计窗口内实际提交到两路的帧数（每个新帧都提交，不做输出丢帧）
     int fastRunFrames = 0; // 最近的连续接近60fps帧数，用于区分正常低帧内容与60fps流中的掉拍
 
     public void setPreviewInterval(int n) {
@@ -132,12 +132,13 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         if (running) gh.post(() -> { if (running && dpy != null && st != null) drawFrameInternal(false); });
     }
 
-    public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi) {
+    public Mirror(DisplayManager dm, Listener l, int w, int h, int dpi, int requestedHz) {
         this.dm = dm;
         this.listener = l;
         this.W = w;
         this.H = h;
         this.DPI = dpi;
+        this.requestedHz = requestedHz == 30 || requestedHz == 120 ? requestedHz : 60;
         this.tvW = w;
         this.tvH = h;
         ht = new HandlerThread("glmirror");
@@ -235,15 +236,21 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             vd = null;
             boolean trusted = false;
             VdBridge.await(1500);
-            // 回滚刷新率实验：恢复旧版 legacy 创建路径，VD 使用系统默认刷新节奏，不再设置/节流任何帧率。
-            int tid = VdBridge.createVd(vdSurf, W, H, DPI);
+            // 只把设定刷新率交给系统创建 VD；App 跟随 VD 的原生 vsync 节奏运行。Mirror 输出不设上限、不跳帧。
+            int tid = VdBridge.createVd(vdSurf, W, H, DPI, requestedHz);
             if (tid > 0) {
                 vdId = tid;
                 trusted = true;
             } else {
                 int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-                vd = dm.createVirtualDisplay("y700-vd", W, H, DPI, vdSurf, flags);
+                try {
+                    vd = dm.createVirtualDisplay(new android.hardware.display.VirtualDisplayConfig.Builder("y700-vd", W, H, DPI)
+                            .setSurface(vdSurf).setFlags(flags).setRequestedRefreshRate(requestedHz).build());
+                } catch (Throwable t) {
+                    log("local VD native refresh fail hz=" + requestedHz + " err=" + t);
+                }
+                if (vd == null) vd = dm.createVirtualDisplay("y700-vd", W, H, DPI, vdSurf, flags);
                 if (vd == null) {
                     log("createVirtualDisplay null");
                     return;
@@ -252,7 +259,13 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             }
             this.trusted = trusted;
             fpsT0 = SystemClock.elapsedRealtime();
-            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI
+            String actualHz = "?";
+            try {
+                if (vd != null && vd.getDisplay() != null && vd.getDisplay().getMode() != null)
+                    actualHz = String.format(Locale.US, "%.2f", vd.getDisplay().getMode().getRefreshRate());
+                else if (trusted) actualHz = "daemon";
+            } catch (Throwable ignored) { }
+            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI + " requestedHz=" + requestedHz + " actualHz=" + actualHz
                     + (trusted ? " trusted" : " untrusted(fallback)"));
             attachTv();
             attachPv();
@@ -420,7 +433,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                 }
             }
             long t2 = SystemClock.elapsedRealtimeNanos();
-            // 回滚：每个到达的新帧都提交到电视，不做时间门控/跳帧。
+            // 每个到达的新帧都提交到电视；帧率只由 VD 原生刷新率决定，不做时间门控/跳帧。
             if (tvEgl != null && tvSurface != null && tvSurface.isValid()) {
                 render(tvEgl, tvW, tvH);
                 long d = SystemClock.elapsedRealtimeNanos() - t2;

@@ -47,8 +47,8 @@ public final class VdBridge {
         return binder;
     }
 
-    /** 请求守护进程创建受信任虚拟屏，返回 displayId（<=0 失败）。 */
-    public static int createVd(Surface s, int w, int h, int dpi) {
+    /** 请求守护进程创建受信任虚拟屏，返回 displayId（<=0 失败）；hz=请求刷新率上限。 */
+    public static int createVd(Surface s, int w, int h, int dpi, int hz) {
         IBinder b = binder;
         if (b == null) {
             Log.i(TAG, "VdBridge createVd no binder");
@@ -62,6 +62,7 @@ public final class VdBridge {
             data.writeInt(w);
             data.writeInt(h);
             data.writeInt(dpi);
+            data.writeFloat(hz);
             if (!b.transact(1, data, reply, 0)) {
                 Log.i(TAG, "VdBridge createVd transact false");
                 return -1;

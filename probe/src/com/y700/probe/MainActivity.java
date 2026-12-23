@@ -114,6 +114,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     int vdId = -1;
 
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
+    int frameLimitHz = 60; // 首屏刷新率：30/60/120，仅作为虚拟屏创建时的原生刷新率，不做输出丢帧/软件门控
     int inputMode = 0;     // 0: 直接触控, 1: 触控板
     boolean keepAwake = false; // 默认关闭：投送约2分钟无触屏自动息屏但保持投送；开启=投送期间一直亮屏
     static final long CAST_IDLE_SLEEP_MS = 120_000L;
@@ -353,7 +354,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resolutionIdx = prefs.getInt("res", 0);
-        // 帧率限制功能因遥控卡顿回归已整体撤回；旧偏好 frame_limit_hz 不再读取/生效。
+        frameLimitHz = prefs.getInt("frame_limit_hz", 60);
+        if (frameLimitHz != 30 && frameLimitHz != 60 && frameLimitHz != 120) frameLimitHz = 60;
         // 触控板模式及入口已移除：恒定直接触控，并把旧的 input=1 偏好归零
         inputMode = 0;
         if (prefs.getInt("input", 0) != 0) prefs.edit().putInt("input", 0).apply();
@@ -1284,6 +1286,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
+        public void onFrameLimit(int hz) {
+            int v = hz == 30 || hz == 120 ? hz : 60;
+            if (frameLimitHz == v) return;
+            frameLimitHz = v;
+            prefs.edit().putInt("frame_limit_hz", v).apply();
+            log("frame limit -> " + v + "Hz (native VD refresh; next cast)");
+            refreshHome();
+        }
+
+        @Override
         public void onKeepAwake() {
             keepAwake = !keepAwake;
             prefs.edit().putBoolean("keep_awake", keepAwake).apply();
@@ -1504,7 +1516,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             extId = "Display " + ext.getDisplayId();
             extLine1 = me.widthPixels + " × " + me.heightPixels + " · " + Math.round(hz) + "Hz · 已就绪";
         }
-        home.update(resolutionIdx, keepAwake, ext != null, Bridge.isConnected(),
+        home.update(resolutionIdx, frameLimitHz, keepAwake, ext != null, Bridge.isConnected(),
                 mainRes, mainDpi, extTitle, extId, extLine1);
     }
 
@@ -1600,7 +1612,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         hideSystemBars();
         setBeat(false); // 投送中本来就持续渲染
         panel.prepare(); // 预热应用列表，第一次点"应用"立刻出
-        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " input=" + inputMode);
+        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " vdHz=" + frameLimitHz + " input=" + inputMode);
         if (ext != null) {
             attachTvPresentation();
         } else {
@@ -1624,7 +1636,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int w = resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560);
         int h = resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440);
         int dpi = resolutionIdx == 2 ? 480 : (resolutionIdx == 1 ? 240 : 320);
-        mirror = new Mirror(dm, this, w, h, dpi);
+        mirror = new Mirror(dm, this, w, h, dpi, frameLimitHz);
         mirror.start();
         if (tvSurface != null && tvReady) mirror.setTvSurface(tvSurface, tvW, tvH);
         SurfaceHolder ph = previewSv.getHolder();
@@ -1717,7 +1729,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             } catch (Throwable ignored) { }
         }
         if (hz < 1f) hz = 60f;
-        String outUnit = Math.round(hz) + "Hz";
+        String outUnit = Math.round(hz) + "Hz"; // 显示物理主输出（电视优先）的实际刷新率，不是虚拟屏设定值
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         long memTotal = 0, memUsed = 0;

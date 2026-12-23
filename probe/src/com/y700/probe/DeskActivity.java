@@ -472,8 +472,6 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         @Override protected void onSizeChanged(int w, int hh, int oldw, int oldh) { super.onSizeChanged(w, hh, oldw, oldh); fit(); }
 
         @Override protected void onDraw(Canvas c) {
-            Diag.event("DESKDRAW", "id=" + Integer.toHexString(System.identityHashCode(this)) + " tile=" + remoteTile
-                    + " vis=" + remoteVisible + " manage=" + remoteManage + " edit=" + editMode + " dialog=" + dialogOpen);
             fit();
             c.save(); c.translate(offX, offY); c.scale(s, s);
             drawHome(c);
@@ -840,10 +838,24 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             }
         };
 
+        // 桌面持续跟随主屏物理 vsync 节拍标脏；虚拟屏由 SurfaceFlinger 以首屏选择的原生刷新率(30/60/120)派发/合成。
+        // 实测仅靠零散 invalidate 时，原生30/60Hz VD 对按键触发的偶发新帧交付很慢；持续标脏后，VD回调稳定在目标值，
+        // 按键后的焦点变化下一拍即提交。Mirror 仍每个新帧都提交，不做任何输出限速/跳帧。
         final Runnable tick = new Runnable() {
-            @Override public void run() { invalidate(); h.postDelayed(this, 1000); }
+            @Override public void run() {
+                invalidate();
+                h.postDelayed(this, 8);
+            }
         };
 
-        @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); h.postDelayed(tick, 1000); }
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            h.postDelayed(tick, 8);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            h.removeCallbacks(tick);
+            super.onDetachedFromWindow();
+        }
     }
 }
