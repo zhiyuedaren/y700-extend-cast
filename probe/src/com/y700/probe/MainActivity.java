@@ -89,6 +89,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     FrameLayout root, castRoot;
     HomeView home;
     SurfaceView previewSv;
+    PreviewParkedView parkedView;
     CursorView cursorView;
     CastChrome chrome;
     AppPanel panel;
@@ -113,6 +114,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     int vdId = -1;
 
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
+    int frameLimitHz = 60; // 首屏帧率上限：30/60/120，默认60；作为 VD 请求刷新率与 Mirror 两路提交上限
     int inputMode = 0;     // 0: 直接触控, 1: 触控板
     boolean keepAwake = false; // 默认关闭：投送约2分钟无触屏自动息屏但保持投送；开启=投送期间一直亮屏
     static final long CAST_IDLE_SLEEP_MS = 120_000L;
@@ -123,6 +125,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
     int hdmiBoostDb = 0; // HDMI 声音增强档位：0/3/6/9/12/15/18 dB，投送时发给 root 守护配置全局 LoudnessEnhancer 目标增益
+    boolean onlyTvEnabled = false; // Dock「仅电视」开关：仅本次投送有效，默认关；开启后停止平板预览渲染，拔线强制恢复并置灰
 
     long touchDownTime = 0;
 
@@ -351,6 +354,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resolutionIdx = prefs.getInt("res", 0);
+        frameLimitHz = prefs.getInt("frame_limit_hz", 60);
+        if (frameLimitHz != 30 && frameLimitHz != 60 && frameLimitHz != 120) frameLimitHz = 60;
         // 触控板模式及入口已移除：恒定直接触控，并把旧的 input=1 偏好归零
         inputMode = 0;
         if (prefs.getInt("input", 0) != 0) prefs.edit().putInt("input", 0).apply();
@@ -566,6 +571,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                 if (mirror != null) mirror.setPreviewSurface(null, 0, 0);
             }
         });
+
+        parkedView = new PreviewParkedView(this);
+        parkedView.setVisibility(View.GONE);
+        castRoot.addView(parkedView, new FrameLayout.LayoutParams(-1, -1));
 
         cursorView = new CursorView(this);
         cursorView.setVisibility(View.GONE);
@@ -1275,6 +1284,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
+        public void onFrameLimit(int hz) {
+            int v = hz == 30 || hz == 120 ? hz : 60;
+            if (frameLimitHz == v) return;
+            frameLimitHz = v;
+            prefs.edit().putInt("frame_limit_hz", v).apply();
+            log("frame limit -> " + v + "Hz");
+            refreshHome();
+        }
+
+        @Override
         public void onKeepAwake() {
             keepAwake = !keepAwake;
             prefs.edit().putBoolean("keep_awake", keepAwake).apply();
@@ -1417,8 +1436,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             log("blackout set brightness fail " + t);
         }
         if (blackoutView != null) blackoutView.setVisibility(View.VISIBLE);
-        // Preview SurfaceView 是独立合成层，会穿透普通 View 遮罩；黑屏时同时隐藏它，电视输出仍由 Mirror 的 TV EGLSurface 持续绘制。
-        if (previewSv != null) previewSv.setVisibility(View.INVISIBLE);
+        // Preview SurfaceView 是独立合成层，会穿透普通 View 遮罩；黑屏时同时隐藏它（也隐藏仅电视占位），电视输出仍持续。
+        refreshOnlyTvUi("blackout " + source);
         log("app blackout ON (" + source + "); system/VD/TV/decoder untouched");
     }
 
@@ -1442,8 +1461,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         softScreenOff = false;
         screenIsOff = false;
         if (blackoutView != null) blackoutView.setVisibility(View.GONE);
-        if (previewSv != null) previewSv.setVisibility(View.VISIBLE);
         restoreWindowBrightness();
+        refreshOnlyTvUi("wake " + source);
         log(source + " on blackout -> hide overlay + restore preview/window brightness; casting unchanged");
         resetCastIdleTimer();
         updateChrome();
@@ -1454,8 +1473,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         softScreenOff = false;
         screenIsOff = false;
         if (blackoutView != null) blackoutView.setVisibility(View.GONE);
-        if (previewSv != null) previewSv.setVisibility(View.VISIBLE);
         restoreWindowBrightness();
+        refreshOnlyTvUi("restore panel " + why);
         log("restore from app blackout (" + why + ")");
     }
 
@@ -1495,7 +1514,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             extId = "Display " + ext.getDisplayId();
             extLine1 = me.widthPixels + " × " + me.heightPixels + " · " + Math.round(hz) + "Hz · 已就绪";
         }
-        home.update(resolutionIdx, keepAwake, ext != null, Bridge.isConnected(),
+        home.update(resolutionIdx, frameLimitHz, keepAwake, ext != null, Bridge.isConnected(),
                 mainRes, mainDpi, extTitle, extId, extLine1);
     }
 
@@ -1518,6 +1537,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         tvReady = false;
         tvSurface = null;
         tvDisplayId = did;
+        if (mirror != null) {
+            try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
+        }
         try {
             Context ctx = createDisplayContext(ext);
             TvPresentation p = new TvPresentation(ctx, ext);
@@ -1533,6 +1555,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             tvReady = false;
             tvSurface = null;
             if (mirror != null) mirror.setTvSurface(null, 0, 0);
+            refreshOnlyTvUi("presentation attach fail");
         }
     }
 
@@ -1546,6 +1569,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (old != null) {
             try { old.dismiss(); } catch (Throwable ignored) { }
         }
+        // 拔线/电视输出失效：无论开关之前是否打开，立即恢复平板预览并置灰开关。
+        refreshOnlyTvUi("tv detached " + why);
         if (casting) log("TV output detached (" + why + "); casting/VD continues on preview");
     }
 
@@ -1559,6 +1584,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 沿用上次保存的 HDMI 增强档位；守护仅在检测到 HDMI 音频输出时实际启用，拔出自动旁路。
         if (hdmiBoostDb > 0) Bridge.send("hdmi_boost " + hdmiBoostDb);
         casting = true;
+        onlyTvEnabled = false; // 每次投送默认关闭“仅电视”
         leaveAppRoute("start_casting");
         castExitBackArmedUntil = 0L;
         exitCastPrepared = false;
@@ -1587,7 +1613,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         hideSystemBars();
         setBeat(false); // 投送中本来就持续渲染
         panel.prepare(); // 预热应用列表，第一次点"应用"立刻出
-        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " input=" + inputMode);
+        log("startCasting ext=" + (ext == null ? "none(preview-only)" : String.valueOf(ext.getDisplayId())) + " res=" + resolutionIdx + " limitHz=" + frameLimitHz + " input=" + inputMode);
         if (ext != null) {
             attachTvPresentation();
         } else {
@@ -1597,10 +1623,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         h.postDelayed(castTick, 1000);
         h.removeCallbacks(tvOverlayWatch);
         h.postDelayed(tvOverlayWatch, 100);
+        if (parkedView != null) parkedView.setVisibility(View.GONE); // 起播先正常建预览/VD；仅电视默认关
+        if (previewSv != null && previewSv.getVisibility() != View.VISIBLE) previewSv.setVisibility(View.VISIBLE);
         if (previewSv.getHolder().getSurface() != null && previewSv.getHolder().getSurface().isValid()) {
             previewReady = true;
             maybeStartMirror();
         }
+        refreshOnlyTvUi("startCasting");
     }
 
     void maybeStartMirror() {
@@ -1608,7 +1637,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int w = resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560);
         int h = resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440);
         int dpi = resolutionIdx == 2 ? 480 : (resolutionIdx == 1 ? 240 : 320);
-        mirror = new Mirror(dm, this, w, h, dpi);
+        mirror = new Mirror(dm, this, w, h, dpi, frameLimitHz);
+        Display extNow = findExternal();
+        if (extNow != null) {
+            try { if (extNow.getMode() != null) mirror.setTvRefreshHz(extNow.getMode().getRefreshRate()); } catch (Throwable ignored) { }
+        }
         mirror.start();
         if (tvSurface != null && tvReady) mirror.setTvSurface(tvSurface, tvW, tvH);
         SurfaceHolder ph = previewSv.getHolder();
@@ -1624,6 +1657,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!casting) return;
         log("stopCasting " + (msg == null ? "" : msg));
         casting = false;
+        onlyTvEnabled = false;
         leaveAppRoute("stop_casting");
         castExitBackArmedUntil = 0L;
         h.removeCallbacks(menuLongTask);
@@ -1692,16 +1726,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int vw = mirror != null ? mirror.W : (resolutionIdx == 2 ? 3840 : (resolutionIdx == 1 ? 1920 : 2560));
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
-        float hz = 60f;
-        Display ext = findExternal();
-        if (ext != null) {
-            try {
-                if (ext.getMode() != null) hz = ext.getMode().getRefreshRate();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (hz < 1f) hz = 60f;
-        String outUnit = Math.round(hz) + "Hz";
+        String outUnit = frameLimitHz + "Hz"; // 显示本次投送设定的帧率上限；物理屏/电视不支持的高帧率会自动受其刷新率限制
         float fps = mirror != null ? mirror.getFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         long memTotal = 0, memUsed = 0;
@@ -1715,6 +1740,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         chrome.setState(out, outUnit, fps, renderMs, Perf.gpu, Perf.cpu,
                 Perf.bypass, memUsed, memTotal);
+        chrome.setOnlyTvState(isOnlyTvAvailable(), onlyTvEnabled);
     }
 
     // ---------------- Mirror.Listener ----------------
@@ -1810,6 +1836,20 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
+        public void onOnlyTv() {
+            if (!isOnlyTvAvailable()) {
+                log("onlyTv ignored: hdmi output unavailable");
+                refreshOnlyTvUi("ignored");
+                return;
+            }
+            setRemoteOwner(OWNER_CHROME, "chrome only tv");
+            onlyTvEnabled = !onlyTvEnabled;
+            log("onlyTv -> " + (onlyTvEnabled ? "ON (pause tablet preview)" : "OFF (resume tablet preview)"));
+            refreshOnlyTvUi("button");
+            Diag.event("APP", "onlyTv=" + onlyTvEnabled + " hdmi=true");
+        }
+
+        @Override
         public void onDisconnect() {
             // 触摸或遥控 OK 点击“断开”都只打开二次确认，默认继续投屏；不能直接退出。
             openCastExitConfirm("disconnect button");
@@ -1825,6 +1865,31 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             MainActivity.this.onCastExitCanceled();
         }
     };
+
+    /** 仅外接 HDMI 输出真正可用时才允许“仅电视”开关操作。 */
+    boolean isOnlyTvAvailable() {
+        return casting && tvPres != null && tvReady && findExternal() != null;
+    }
+
+    /**
+     * 统一应用“仅电视”策略：active=开关开且有可用 HDMI。
+     * active 时真正停止预览路 GL/缓冲；拔线或关闭后恢复预览（若当前是应用黑屏则保持黑屏）。
+     */
+    void refreshOnlyTvUi(String why) {
+        boolean hdmi = isOnlyTvAvailable();
+        boolean had = onlyTvEnabled;
+        if (!hdmi && onlyTvEnabled) onlyTvEnabled = false;
+        boolean active = hdmi && onlyTvEnabled;
+        if (had != onlyTvEnabled) log("onlyTv switch forced OFF why=" + why + " hdmi=" + hdmi);
+        if (mirror != null) mirror.setPreviewSuppressed(active);
+        if (chrome != null) chrome.setOnlyTvState(hdmi, onlyTvEnabled);
+        boolean showParked = active && !softScreenOff && casting;
+        if (parkedView != null) parkedView.setVisibility(showParked ? View.VISIBLE : View.GONE);
+        if (previewSv != null) {
+            int want = (active || softScreenOff || !casting) ? View.INVISIBLE : View.VISIBLE;
+            if (previewSv.getVisibility() != want) previewSv.setVisibility(want);
+        }
+    }
 
     /** 我们自己的浮层（应用面板）打开时，平板预览降到低帧率，把 GPU 让给 UI。 */
     void updatePreviewPaused() {
@@ -2190,7 +2255,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     public void onDisplayChanged(int displayId) {
         if (casting && displayId == tvDisplayId && tvPres != null) {
             log("external display changed " + displayId);
+            Display ext = findExternal();
+            if (mirror != null && ext != null) {
+                try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
+            }
         }
+        refreshOnlyTvUi("display changed " + displayId);
         refreshHome();
     }
 
@@ -2569,6 +2639,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     tvH = holder.getSurfaceFrame().height();
                     tvReady = true;
                     if (mirror != null && casting) mirror.setTvSurface(tvSurface, tvW, tvH);
+                    refreshOnlyTvUi("tv surface created");
                 }
 
                 @Override
@@ -2577,7 +2648,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     tvSurface = holder.getSurface();
                     tvW = width;
                     tvH = height;
-                    if (mirror != null && casting) mirror.setTvSurface(tvSurface, tvW, tvH);
+                    if (mirror != null && casting) {
+                        Display ext = findExternal();
+                        if (ext != null) {
+                            try { if (ext.getMode() != null) mirror.setTvRefreshHz(ext.getMode().getRefreshRate()); } catch (Throwable ignored) { }
+                        }
+                        mirror.setTvSurface(tvSurface, tvW, tvH);
+                    }
                 }
 
                 @Override
@@ -2587,6 +2664,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
                     tvReady = false;
                     tvSurface = null;
                     if (mirror != null) mirror.setTvSurface(null, 0, 0);
+                    refreshOnlyTvUi("tv surface destroyed");
                 }
             });
         }

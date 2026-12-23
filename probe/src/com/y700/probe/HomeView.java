@@ -18,6 +18,7 @@ public class HomeView extends View {
     public interface Listener {
         void onStart();
         void onResolution(int idx);
+        void onFrameLimit(int hz);
         void onKeepAwake();
         void onRotateUi();
         void onExitConfirmed();
@@ -30,11 +31,15 @@ public class HomeView extends View {
     static final int FOCUS_RES2 = 3;
     static final int FOCUS_AWAKE = 4;
     static final int FOCUS_ROTATE = 5;
+    static final int FOCUS_FPS30 = 6;
+    static final int FOCUS_FPS60 = 7;
+    static final int FOCUS_FPS120 = 8;
     static final int DIR_UP = 0, DIR_DOWN = 1, DIR_LEFT = 2, DIR_RIGHT = 3;
     static final String REMOTE_TAG = "Y700Home";
-    static final String[] FOCUS_NAMES = {"start", "res_2560x1440", "res_1920x1080", "res_3840x2160", "keep_awake", "rotate_ui"};
+    static final String[] FOCUS_NAMES = {"start", "res_2560x1440", "res_1920x1080", "res_3840x2160", "keep_awake", "rotate_ui", "fps_30", "fps_60", "fps_120"};
     int remoteFocus = FOCUS_START;  // 冷启动默认焦点：开始扩展投送
     int lastResFocus = -1;          // 离开分辨率组后记住上次停留档；-1 表示使用当前生效档
+    int lastFpsFocus = FOCUS_FPS60; // 从常亮行按↑回到上次停留的帧率档
     boolean okHeld = false;         // OK 按下反馈；仅在抬手时执行一次
     boolean remoteFocusVisible = true; // 输入模式：遥控按键显示白环；手指触摸隐藏白环，变为普通触摸
     boolean exitConfirmVisible = false; // 首页 Back 二次确认：默认焦点在“是，彻底关闭”
@@ -45,6 +50,7 @@ public class HomeView extends View {
     Listener listener;
     int resolutionIdx = 0;      // 0 = 2560x1440, 1 = 1920x1080, 2 = 3840x2160
     boolean keepAwake = false; // 默认关闭：投送约2分钟无操作自动息屏但不断投送，触屏恢复
+    int frameLimitHz = 60;      // 帧率上限：30/60/120，默认60；同时请求 VD 刷新率并限制 Mirror 两路提交节奏
     boolean externalConnected = false;
     boolean rootOk = false;
     String mainRes = "3040 × 1904";
@@ -59,6 +65,7 @@ public class HomeView extends View {
     // 全屏渐变只创建一次：每次 onDraw 新建 shader 会让整屏重绘变重。
     Paint pBoard, pGlow, pGlow2, pMark, pStartGradient;
     final RectF rRes0 = new RectF(), rRes1 = new RectF(), rRes2 = new RectF(),
+            rFps30 = new RectF(), rFps60 = new RectF(), rFps120 = new RectF(),
             rAwake = new RectF(), rStart = new RectF(), rRotate = new RectF();
 
     void initPaints() {
@@ -95,12 +102,12 @@ public class HomeView extends View {
         return a == null ? b == null : a.equals(b);
     }
 
-    public void update(int resIdx, boolean keepAwake, boolean ext, boolean root,
+    public void update(int resIdx, int frameLimitHz, boolean keepAwake, boolean ext, boolean root,
                        String mainRes, String mainDpi, String extTitle, String extIdText,
                        String extLine1) {
         // 首页定时器每 1.5 秒会调一次；内容没变就不要重绘整屏。
         // 全屏自绘 View 反复 invalidate 会在外接屏接入时造成可见闪帧。
-        if (resIdx == resolutionIdx
+        if (resIdx == resolutionIdx && frameLimitHz == this.frameLimitHz
                 && keepAwake == this.keepAwake && ext == externalConnected
                 && root == rootOk
                 && same(mainRes, this.mainRes) && same(mainDpi, this.mainDpi)
@@ -109,6 +116,7 @@ public class HomeView extends View {
             return;
         }
         this.resolutionIdx = resIdx;
+        this.frameLimitHz = frameLimitHz == 30 || frameLimitHz == 120 ? frameLimitHz : 60;
         this.keepAwake = keepAwake;
         this.externalConnected = ext;
         this.rootOk = root;
@@ -284,8 +292,8 @@ public class HomeView extends View {
         // ---------------- 右列 ----------------
         float rx0 = 603, rw = 449;
 
-        // 设置卡片
-        float sh = 244;
+        // 设置卡片（12-23 加入帧率限制行）
+        float sh = 288;
         U.card(canvas, rx0, 96, rw, sh, 18, 0xF21A2622, 0xF2111A17);
         canvas.drawText("投送设置", rx0 + 18, 96 + 28, U.text(12f, U.DIM, U.SANS));
         TextPaint tiny = U.text(10f, U.DIM2, U.SANS);
@@ -302,8 +310,22 @@ public class HomeView extends View {
         drawResOption(canvas, rRes1, "1920 × 1080", "更省电 · 1280×720dp", null, resolutionIdx == 1, false);
         drawResOption(canvas, rRes2, "3840 × 2160", "4K · 1280×720dp", null, resolutionIdx == 2, false);
 
-        float rowY = segY + segH + 12;
-        float rowH = 48;
+        // 帧率限制：30 / 60 / 120，默认60；复用三列等分，便于遥控上下对应档位
+        canvas.drawText("帧率限制", rx0 + 18, 233, U.text(12.5f, 0xFFC9D4E0, U.MED));
+        TextPaint fpsHint = U.text(10f, U.DIM2, U.SANS);
+        fpsHint.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText("渲染上限 · 默认 60", rx0 + rw - 18, 233, fpsHint);
+        fpsHint.setTextAlign(Paint.Align.LEFT);
+        float fY = 241f, fH = 34f;
+        rFps30.set(rx0 + 18, fY, rx0 + 18 + segW, fY + fH);
+        rFps60.set(rx0 + 18 + segW + 10, fY, rx0 + 18 + 2 * segW + 10, fY + fH);
+        rFps120.set(rx0 + 18 + 2 * (segW + 10), fY, rx0 + rw - 18, fY + fH);
+        drawFpsOption(canvas, rFps30, "30 fps", frameLimitHz == 30);
+        drawFpsOption(canvas, rFps60, "60 fps", frameLimitHz == 60);
+        drawFpsOption(canvas, rFps120, "120 fps", frameLimitHz == 120);
+
+        float rowY = fY + fH + 8;
+        float rowH = 45;
         // row1 逻辑密度
         drawRow(canvas, rx0 + 18, rowY, rw - 36, rowH, "逻辑密度", "按 16:9 标准换算，App 正常排版",
                 resolutionIdx == 0 ? "320 dpi" : (resolutionIdx == 1 ? "240 dpi" : "480 dpi"));
@@ -333,9 +355,9 @@ public class HomeView extends View {
         tiny.setTextAlign(Paint.Align.LEFT);
 
         String[][] steps = {
-                {"1", "外接显示器：16:9 原生排版，满屏、不变形、不裁切。"},
-                {"2", "平板：全屏显示外接画面预览，直接点 / 滑就是操作外接。"},
-                {"3", "断开或锁屏会退出投送；拔线仅暂停电视输出，预览与播放继续，回插自动续投。"}
+                {"1", "外接屏：16:9 原生排版，满屏、不变形、不裁切。"},
+                {"2", "平板：默认镜像预览并可直接触控，底栏可切「仅电视」。"},
+                {"3", "拔线仅暂停电视输出并恢复预览；回插自动续投。"}
         };
         float sy = ey + 46;
         for (String[] st : steps) {
@@ -345,8 +367,8 @@ public class HomeView extends View {
             numT.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(st[0], rx0 + 28, sy + 14, numT);
             numT.setTextAlign(Paint.Align.LEFT);
-            sy = drawWrapped(canvas, st[1], U.text(11.5f, 0xFFBCCBC4, U.SANS),
-                    rx0 + 48, sy + 13, rw - 18 - 48, 17) + 12;
+            sy = drawWrapped(canvas, st[1], U.text(11.3f, 0xFFBCCBC4, U.SANS),
+                    rx0 + 48, sy + 13, rw - 18 - 48, 17) + 9;
         }
 
         float noteY = 651 - 64;
@@ -381,6 +403,22 @@ public class HomeView extends View {
             c.drawText(tag, tx + tw / 2, ty + 12, tt);
             tt.setTextAlign(Paint.Align.LEFT);
         }
+    }
+
+    private void drawFpsOption(Canvas c, RectF r, String label, boolean selected) {
+        if (selected) {
+            U.rr(c, r.left, r.top, r.width(), r.height(), 13, U.fill(0x334ADEA8));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 13, U.stroke(0xCC4ADEA8, 1.6f));
+            Paint dot = U.fill(U.JADE);
+            c.drawCircle(r.left + 17, r.centerY(), 3.2f, dot);
+        } else {
+            U.rr(c, r.left, r.top, r.width(), r.height(), 13, U.fill(0x0FFFFFFF));
+            U.rr(c, r.left, r.top, r.width(), r.height(), 13, U.stroke(U.LINE, 1f));
+        }
+        TextPaint tp = U.text(15.5f, selected ? 0xFFB8FFE8 : 0xFFD2DED8, selected ? U.BOLD : U.MED);
+        tp.setTextAlign(Paint.Align.CENTER);
+        c.drawText(label, r.centerX() + (selected ? 5f : 0f), r.centerY() + 5.5f, tp);
+        tp.setTextAlign(Paint.Align.LEFT);
     }
 
     private void drawRow(Canvas c, float x, float y, float w, float h,
@@ -433,6 +471,9 @@ public class HomeView extends View {
             case FOCUS_RES0: r = rRes0; radius = 14f; break;
             case FOCUS_RES1: r = rRes1; radius = 14f; break;
             case FOCUS_RES2: r = rRes2; radius = 14f; break;
+            case FOCUS_FPS30: r = rFps30; radius = 13f; break;
+            case FOCUS_FPS60: r = rFps60; radius = 13f; break;
+            case FOCUS_FPS120: r = rFps120; radius = 13f; break;
             case FOCUS_AWAKE: r = rAwake; radius = 12f; break;
             case FOCUS_ROTATE: r = rRotate; radius = 16f; break;
             default: return;
@@ -549,24 +590,41 @@ public class HomeView extends View {
                 break;
             case FOCUS_RES0:
                 if (dir == DIR_UP) return FOCUS_ROTATE;
-                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_DOWN) return FOCUS_FPS30;
                 if (dir == DIR_LEFT) return FOCUS_START;
                 if (dir == DIR_RIGHT) return FOCUS_RES1;
                 break;
             case FOCUS_RES1:
                 if (dir == DIR_UP) return FOCUS_ROTATE;
-                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_DOWN) return FOCUS_FPS60;
                 if (dir == DIR_LEFT) return FOCUS_RES0;
                 if (dir == DIR_RIGHT) return FOCUS_RES2;
                 break;
             case FOCUS_RES2:
                 if (dir == DIR_UP) return FOCUS_ROTATE;
-                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_DOWN) return FOCUS_FPS120;
                 if (dir == DIR_LEFT) return FOCUS_RES1;
                 break;
+            case FOCUS_FPS30:
+                if (dir == DIR_UP) return FOCUS_RES0;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_RIGHT) return FOCUS_FPS60;
+                break;
+            case FOCUS_FPS60:
+                if (dir == DIR_UP) return FOCUS_RES1;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT) return FOCUS_FPS30;
+                if (dir == DIR_RIGHT) return FOCUS_FPS120;
+                break;
+            case FOCUS_FPS120:
+                if (dir == DIR_UP) return FOCUS_RES2;
+                if (dir == DIR_DOWN) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT) return FOCUS_FPS60;
+                break;
             case FOCUS_AWAKE:
-                if (dir == DIR_UP) return resReturnFocus();
+                if (dir == DIR_UP) return lastFpsFocus;
                 if (dir == DIR_DOWN) return FOCUS_START;
+                if (dir == DIR_LEFT) return FOCUS_FPS60 == lastFpsFocus ? FOCUS_START : FOCUS_FPS60;
                 break;
             case FOCUS_ROTATE:
                 if (dir == DIR_DOWN) return resReturnFocus();
@@ -586,6 +644,15 @@ public class HomeView extends View {
             case FOCUS_RES1:
             case FOCUS_RES2:
                 if (listener != null) listener.onResolution(f - FOCUS_RES0);
+                break;
+            case FOCUS_FPS30:
+                if (listener != null) listener.onFrameLimit(30);
+                break;
+            case FOCUS_FPS60:
+                if (listener != null) listener.onFrameLimit(60);
+                break;
+            case FOCUS_FPS120:
+                if (listener != null) listener.onFrameLimit(120);
                 break;
             case FOCUS_AWAKE:
                 if (listener != null) listener.onKeepAwake();
@@ -687,6 +754,7 @@ public class HomeView extends View {
             if (next != old) {
                 remoteFocus = next;
                 if (next >= FOCUS_RES0 && next <= FOCUS_RES2) lastResFocus = next;
+                if (next >= FOCUS_FPS30 && next <= FOCUS_FPS120) lastFpsFocus = next;
                 invalidate();
                 Log.i(REMOTE_TAG, "move dir=" + dir + " " + FOCUS_NAMES[old] + " -> " + FOCUS_NAMES[next]);
             } else {
@@ -740,17 +808,24 @@ public class HomeView extends View {
             else if (rRes0.contains(x, y)) hit = FOCUS_RES0;
             else if (rRes1.contains(x, y)) hit = FOCUS_RES1;
             else if (rRes2.contains(x, y)) hit = FOCUS_RES2;
+            else if (rFps30.contains(x, y)) hit = FOCUS_FPS30;
+            else if (rFps60.contains(x, y)) hit = FOCUS_FPS60;
+            else if (rFps120.contains(x, y)) hit = FOCUS_FPS120;
             else if (rAwake.contains(x, y)) hit = FOCUS_AWAKE;
             else if (rRotate.contains(x, y)) hit = FOCUS_ROTATE;
             if (hit >= 0) {
                 remoteFocus = hit;
                 okHeld = false;
                 if (hit >= FOCUS_RES0 && hit <= FOCUS_RES2) lastResFocus = hit;
+                if (hit >= FOCUS_FPS30 && hit <= FOCUS_FPS120) lastFpsFocus = hit;
                 invalidate();
                 Log.i(REMOTE_TAG, "touch focus=" + FOCUS_NAMES[hit]);
                 if (listener != null) {
                     if (hit == FOCUS_START) listener.onStart();
                     else if (hit >= FOCUS_RES0 && hit <= FOCUS_RES2) listener.onResolution(hit - FOCUS_RES0);
+                    else if (hit == FOCUS_FPS30) listener.onFrameLimit(30);
+                    else if (hit == FOCUS_FPS60) listener.onFrameLimit(60);
+                    else if (hit == FOCUS_FPS120) listener.onFrameLimit(120);
                     else if (hit == FOCUS_AWAKE) listener.onKeepAwake();
                     else if (hit == FOCUS_ROTATE) listener.onRotateUi();
                 }
