@@ -233,7 +233,9 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
             remotePressed = false;
             scrollToRemoteTile();
             invalidate();
-            android.util.Log.i(RTAG, "move dir=" + delta + " focus tile=" + remoteTile + "/" + n + " scrollX=" + scrollX);
+            String move = "move dir=" + delta + " focus tile=" + remoteTile + "/" + n + " scrollX=" + scrollX;
+            android.util.Log.i(RTAG, move);
+            Diag.event("DESK", move);
         }
 
         void remoteSetPressed(boolean down) {
@@ -470,6 +472,8 @@ public class DeskActivity extends Activity implements DeskPins.Listener {
         @Override protected void onSizeChanged(int w, int hh, int oldw, int oldh) { super.onSizeChanged(w, hh, oldw, oldh); fit(); }
 
         @Override protected void onDraw(Canvas c) {
+            Diag.event("DESKDRAW", "id=" + Integer.toHexString(System.identityHashCode(this)) + " tile=" + remoteTile
+                    + " vis=" + remoteVisible + " manage=" + remoteManage + " edit=" + editMode + " dialog=" + dialogOpen);
             fit();
             c.save(); c.translate(offX, offY); c.scale(s, s);
             drawHome(c);

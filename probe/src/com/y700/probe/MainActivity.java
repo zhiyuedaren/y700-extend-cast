@@ -760,6 +760,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             return;
         }
         if (value != 0 && value != 1 && value != 2) return;
+        if (value == 1) Diag.event("REMOTE", "raw=" + raw + " -> keycode=" + code + " owner=" + OWNER_NAMES[remoteOwner]);
         int action = value == 0 ? KeyEvent.ACTION_UP : KeyEvent.ACTION_DOWN;
         int repeat = value == 2 ? 1 : 0;
         long now = SystemClock.uptimeMillis();
@@ -824,6 +825,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (remoteOwner == owner) { syncTvOverlay(false); return; }
         remoteOwner = owner;
         Log.i("Y700Nav", "owner " + OWNER_NAMES[owner] + " (" + why + ")");
+        Diag.event("OWNER", OWNER_NAMES[owner] + " (" + why + ")");
         syncTvOverlay(false);
     }
 
@@ -1714,7 +1716,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (!casting) return;
             updateChrome();
             Diag.event("PERF", "gpu=" + Perf.gpu + " cpu=" + Perf.cpu + " bypass=" + Perf.bypass
-                    + " fps=" + (mirror != null ? mirror.getFps() : -1f)
+                    + " fps=" + (mirror != null ? mirror.getOutputFps() : -1f)
+                    + " arriveFps=" + (mirror != null ? mirror.getFps() : -1f)
                     + " renderMs=" + (mirror != null ? mirror.getRenderMs() : -1f));
             h.postDelayed(this, 1000);
         }
@@ -1727,7 +1730,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         int vh = mirror != null ? mirror.H : (resolutionIdx == 2 ? 2160 : (resolutionIdx == 1 ? 1080 : 1440));
         String out = vw + "×" + vh;
         String outUnit = frameLimitHz + "Hz"; // 显示本次投送设定的帧率上限；物理屏/电视不支持的高帧率会自动受其刷新率限制
-        float fps = mirror != null ? mirror.getFps() : 0f;
+        float fps = mirror != null ? mirror.getOutputFps() : 0f;
         float renderMs = mirror != null ? mirror.getRenderMs() : 0f;
         long memTotal = 0, memUsed = 0;
         try {

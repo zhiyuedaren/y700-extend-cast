@@ -116,11 +116,18 @@ public class Injector {
         startAudioBoostWatch();
     }
 
+    // 12-23：只在守护退出/HDMI 路由消失时销毁；停投送/档位0只把目标增益归零，保持同一个效果器实例常驻。
+    // 实测播放中反复 release/重建全局 LoudnessEnhancer 时新实例偶尔不作用于当前活动音轨（控制API仍返回成功），
+    // 表现为档位有效但不灵；常驻实例在音频开始前就挂好，切档只改 targetGain，避免反复重挂。
     static void resetAudioBoost(String why) {
         synchronized (AUDIO_BOOST_LOCK) {
             audioBoostDb = 0;
-            releaseAudioBoostLocked(why);
+            if ("exit_cleanup".equals(why)) {
+                releaseAudioBoostLocked(why);
+                return;
+            }
         }
+        applyAudioBoost("reset:" + why);
     }
 
     static void releaseAudioBoostLocked(String why) {
@@ -139,25 +146,26 @@ public class Injector {
         synchronized (AUDIO_BOOST_LOCK) {
             int db = audioBoostDb;
             boolean hdmi = hasHdmiAudioOutput();
-            if (db <= 0 || !hdmi) {
-                if (audioBoostFx != null || audioBoostRouteHdmi != hdmi) {
-                    boostLog("bypass why=" + why + " requestedDb=" + db + " hdmi=" + hdmi);
+            if (!hdmi) {
+                if (audioBoostFx != null || audioBoostRouteHdmi) {
+                    boostLog("bypass why=" + why + " requestedDb=" + db + " hdmi=false -> release dormant/fx");
                 }
-                releaseAudioBoostLocked(why + (db > 0 ? "_no_hdmi" : "_off"));
+                releaseAudioBoostLocked(why + "_no_hdmi");
                 return;
             }
             try {
                 if (audioBoostFx == null) {
+                    // 即使 db=0 也预先挂好透明目标(0mB)，让后续活动音轨从一开始就经过该输出效果链；不要等点开才创建。
                     audioBoostFx = createAudioBoostFx(db);
                     audioBoostAppliedDb = db;
                     audioBoostRouteHdmi = true;
-                    boostLog("APPLIED db=" + db + " hdmi=" + hdmi + " why=" + why);
+                    boostLog("ATTACHED db=" + db + " hdmi=true why=" + why + " targetGainMb=" + audioBoostFx.getTargetGain());
                 } else if (audioBoostAppliedDb != db) {
                     audioBoostFx.setTargetGain(db * 100);
-                    audioBoostFx.setEnabled(true);
+                    int erc = audioBoostFx.setEnabled(true);
                     audioBoostAppliedDb = db;
-                    boostLog("UPDATED db=" + db + " hdmi=" + hdmi + " why=" + why
-                            + " targetGainMb=" + audioBoostFx.getTargetGain());
+                    boostLog("UPDATED db=" + db + " hdmi=true why=" + why
+                            + " targetGainMb=" + audioBoostFx.getTargetGain() + " enableRc=" + erc);
                 }
             } catch (Throwable t) {
                 boostLog("apply FAILED db=" + db + " why=" + why + " err=" + t);
@@ -173,7 +181,8 @@ public class Injector {
             while (true) {
                 try {
                     Thread.sleep(1000);
-                    if (audioBoostDb > 0 || audioBoostFx != null) applyAudioBoost("watch");
+                    // 始终巡检：HDMI 路由存在时提前创建常驻目标0效果器；路由消失时释放，回插后自动重建。
+                    applyAudioBoost("watch");
                 } catch (Throwable ignored) {
                 }
             }

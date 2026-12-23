@@ -300,7 +300,12 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 ### 5.2 12-23：仅电视开关与首屏帧率限制
 
 - **Dock「仅电视」开关**（`CastChrome` handler=10，`MainActivity.onOnlyTv/refreshOnlyTvUi`）：每次投送默认关闭、仅本次会话有效。只有 HDMI Presentation 的 Surface 已就绪时控件可用；开启后 `Mirror.setPreviewSuppressed(true)` 真正跳过预览 GL/swap，隐藏并归还预览 SurfaceView/EGLSurface，上方改画 `PreviewParkedView` 友好占位，电视路、VD、解码、音频、遥控和底部控制台继续。再次点按恢复预览并立即重画；拔线/电视 Surface 销毁无论开关状态都强制关开关、置灰并恢复平板预览；黑屏挂机/唤醒与该策略统一走 `refreshOnlyTvUi`，息屏后唤醒仍保持仅电视占位。电视纯桌面 Dock 及遥控焦点顺序（增加 `only_tv`，无 HDMI 时左右导航自动跳过）同步支持。
-- **首屏帧率限制 30 / 60 / 120，默认 60**：`HomeView` 设置卡新增三档控件和焦点 `fps_30/fps_60/fps_120`，触摸与遥控均可选；偏好 `frame_limit_hz` 校验后存盘。`Mirror` 构造参数 `requestedHz` 经 `VdBridge.createVd(..., hz)`（Parcel 末尾新增 float）传给守护；`Injector.createTrustedVd` 用 API35 `VirtualDisplayConfig.Builder.setRequestedRefreshRate(hz)` 请求 VD 刷新率并记录 `reqHz/actualHz`，异常回退旧 60Hz 创建。Mirror 另按设定上限对预览路、按 `min(设定上限, 电视实际刷新率)` 对电视路做时间门控（保留 `updateTexImage` 消费每帧，避免120Hz来源把60Hz电视队列顶满）；统计日志追加 `tvN/pvN/limit` 且 tvAvg/pvAvg 改按实际提交帧数求平均。Dock 输出标签显示设定上限 Hz；物理屏/电视不支持时实际帧率仍受其刷新率限制。已实测守护实际 VD 刷新率随设置变为30.00/60.00/120.00Hz。
+- **首屏帧率限制 30 / 60 / 120，默认 60**：`HomeView` 设置卡新增三档控件和焦点 `fps_30/fps_60/fps_120`，触摸与遥控均可选；偏好 `frame_limit_hz` 校验后存盘。`Mirror` 构造参数 `requestedHz` 经 `VdBridge.createVd(..., hz)`（Parcel 末尾新增 float）传给守护；`Injector.createTrustedVd` 用 API35 `VirtualDisplayConfig.Builder.setRequestedRefreshRate(hz)` 请求 VD 刷新率并记录 `reqHz/actualHz`，异常回退旧 60Hz 创建。Mirror 另按设定上限对预览路、按 `min(设定上限, 电视实际刷新率)` 对电视路做时间门控（保留 `updateTexImage` 消费每帧，避免120Hz来源把60Hz电视队列顶满）；统计日志追加 `tvN/pvN/limit` 且 tvAvg/pvAvg 改按实际提交帧数求平均。Dock 输出标签显示设定上限 Hz；物理屏/电视不支持时实际帧率仍受其刷新率限制。实测发现 VD 请求30Hz时遥控输入虽即时处理，但按键驱动的焦点帧交付不稳；最终 VD 刷新率取 `max(60,设定值)`：30/60档 VD 都跑60Hz，仅 Mirror 输出节流到30/60；120档 VD 请求120Hz。守护实测 `reqHz=60/120 actualHz=60.00/120.00`。Dock 的“帧率”显示实际提交到主输出的 `outputFps`（有电视取电视），Diag PERF 另记 `arriveFps`；新增 `FRAME_WAKE`、`REMOTE/OWNER/DESK/DESKDRAW` 持久诊断便于关联按键、宿主接收、VD onDraw 与 Mirror 回调。
+
+### 5.3 12-23：声音增强间歇失灵修复
+
+- 根因：播放中反复 `release()`/重建全局 `LoudnessEnhancer`，新实例有时未作用于当前活动输出链路；旧实现档位0、FIFO断开即销毁，导致“有效但不灵”。验证方式：持续13s正弦，播放中途用 `hdmi_boost` 切两轮 0→3→6→9→12→15→18→0，检查 `dumpsys media.audio_flinger` 的 AudioOut_1D 信号功率。
+- [Injector.java](probe/src/com/y700/probe/Injector.java) 改为常驻效果器：HDMI 路由存在时巡检提前创建目标0mB透明实例；档位0/FIFO关闭只 `setTargetGain(0)` 并保持启用；只有 HDMI 路由消失、应用失败或守护退出才 `release()`，回插自动重建。日志 `ATTACHED/UPDATED ... enableRc=`；实测常驻目标0与无增强基线一致(-53.5dB)，两轮完整递增输出相对基线依次 +9/+12/+15/+18→0→+3/+6/+9/+12/+15/+18dB 均准确生效。
 
 ## 6. 当前状态、未验证项与待办（接手重点）
 

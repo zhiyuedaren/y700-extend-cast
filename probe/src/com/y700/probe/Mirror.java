@@ -62,7 +62,8 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     FloatBuffer quad;
     final float[] mtx = new float[16];
     volatile boolean running;
-    volatile float fps = 0f;
+    volatile float fps = 0f;        // VD 新帧到达率（上游节奏，诊断用）
+    volatile float outputFps = 0f;  // 实际提交到主输出（有电视取电视，否则取预览）的帧率，受设定上限/物理刷新/省电开关约束
     volatile float renderMs = 0f;   // 最近一个统计窗口内单帧电视+预览渲染耗时（含交换缓冲）
     // 我们自己的浮层（应用面板/键盘）打开时，预览降到低帧率而不是完全停：
     // 停掉会让预览层变静止，反而触发"静止画面 → DPU 周期性垃圾帧"的闪屏。
@@ -163,6 +164,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         return fps;
     }
 
+    public float getOutputFps() {
+        return outputFps;
+    }
+
     public float getRenderMs() {
         return renderMs;
     }
@@ -244,7 +249,10 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
             vd = null;
             boolean trusted = false;
             VdBridge.await(1500);
-            int tid = VdBridge.createVd(vdSurf, W, H, DPI, requestedHz);
+            // 交互屏不降到30Hz：实测 VD=30 时遥控按键虽在1ms内处理，按键触发的焦点帧不被及时交付，遥控显得掉帧/失灵。
+            // 30档只节流 Mirror 两路输出；VD/App仍以至少60Hz运行，保证遥控/触控即时反馈与虚拟屏稳定。
+            int vdHz = Math.max(60, requestedHz);
+            int tid = VdBridge.createVd(vdSurf, W, H, DPI, vdHz);
             if (tid > 0) {
                 vdId = tid;
                 trusted = true;
@@ -253,7 +261,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                         | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
                 try {
                     vd = dm.createVirtualDisplay(new android.hardware.display.VirtualDisplayConfig.Builder("y700-vd", W, H, DPI)
-                            .setSurface(vdSurf).setFlags(flags).setRequestedRefreshRate(requestedHz).build());
+                            .setSurface(vdSurf).setFlags(flags).setRequestedRefreshRate(vdHz).build());
                 } catch (Throwable t) {
                     log("local VD config hz fail " + t);
                 }
@@ -272,7 +280,7 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                     actualHz = String.format(Locale.US, "%.2f", vd.getDisplay().getMode().getRefreshRate());
                 else if (trusted) actualHz = "daemon";
             } catch (Throwable ignored) { }
-            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI + " reqHz=" + requestedHz + " actualHz=" + actualHz
+            log("VD ready id=" + vdId + " " + W + "x" + H + "@" + DPI + " capHz=" + requestedHz + " vdReqHz=" + vdHz + " actualHz=" + actualHz
                     + (trusted ? " trusted" : " untrusted(fallback)"));
             attachTv();
             attachPv();
@@ -494,11 +502,17 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
                                 gap / 1000000f, gapAnom, renderSlow, frameAvailNs > 0 ? Math.max(0, nowNs - frameAvailNs) / 1000000f : 0f,
                                 frameTvMs, frameTvSwapMs, framePvMs, framePvSwapMs, fastRunFrames));
                     }
+                    // 交互/离屏恢复诊断：静止流被按键/触摸触发的新帧，记录到达间隔与两路提交耗时，用于区分输入丢失、VD不出帧、GL阻塞。
+                    if (gap > 25000000L && gap < 950000000L && !gapAnom) {
+                        Diag.event("FRAME_WAKE", String.format(Locale.US, "gapMs=%.2f tvMs=%.2f tvSwapMs=%.2f pvMs=%.2f pvSwapMs=%.2f tvN=%d pvN=%d",
+                                gap / 1000000f, frameTvMs, frameTvSwapMs, framePvMs, framePvSwapMs, tvDrawn, pvDrawn));
+                    }
                 }
                 long win = nowNs - statWinStartNs;
                 if (frames > 1 && win >= 1000000000L) {
                     int n = frames - 1;
                     fps = n * 1000000000f / win;
+                    outputFps = (tvEgl != null ? tvDrawn : pvDrawn) * 1000000000f / win;
                     long sum = 0, max = 0;
                     for (int i = 0; i < ivCount; i++) {
                         long v = ivNs[i];
