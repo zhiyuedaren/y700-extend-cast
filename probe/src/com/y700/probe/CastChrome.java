@@ -56,7 +56,7 @@ public class CastChrome extends View {
     int gpu = -1, cpu = -1;
     int bypass = -1; // 1=旁路充电已开启，0=未开启，-1=未知
     long memUsed = 0, memTotal = 0;
-    int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12 dB）；root 守护在 HDMI 输出时实际启用 LoudnessEnhancer 目标增益
+    int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12/15/18 dB）；root 守护在 HDMI 输出时实际启用 LoudnessEnhancer 目标增益
 
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
@@ -408,11 +408,20 @@ public class CastChrome extends View {
                 || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
         if (ok) {
             if (action == KeyEvent.ACTION_DOWN) {
-                if (ev.getRepeatCount() == 0 && !remoteOkHeld) {
+                if (ev.getRepeatCount() == 0) {
                     if (!remoteFocusVisible) { remoteFocusVisible = true; }
-                    remoteOkHeld = true;
-                    invalidate();
-                    Log.i(RTAG, "OK down -> " + REMOTE_NAMES[orderPos(remoteFocus)]);
+                    int h = remoteFocus;
+                    if (h == 9) {
+                        // 声音增强：按下沿立即切换一次，不等 UP；即使上一次 UP 丢失/过快也不吞下一次按键。
+                        remoteOkHeld = false;
+                        invalidate();
+                        Log.i(RTAG, "OK down fire(immediate) -> " + REMOTE_NAMES[orderPos(h)]);
+                        fire(h);
+                    } else if (!remoteOkHeld) {
+                        remoteOkHeld = true;
+                        invalidate();
+                        Log.i(RTAG, "OK down -> " + REMOTE_NAMES[orderPos(h)]);
+                    }
                 }
                 return true;
             }
@@ -422,7 +431,7 @@ public class CastChrome extends View {
                     int h = remoteFocus;
                     invalidate();
                     Log.i(RTAG, "OK activate -> " + REMOTE_NAMES[orderPos(h)]);
-                    fire(h);
+                    if (h != 9) fire(h);
                 }
                 return true;
             }
@@ -833,10 +842,24 @@ public class CastChrome extends View {
         }
     }
 
+    /** 声音增强按钮触摸热区比视觉矩形略放宽：左12/右2/上下6（虚拟 px），避免指腹落点稍偏就不响应。 */
+    boolean hitBoost(float x, float y) {
+        return rBoost.width() > 0f && x >= rBoost.left - 12f && x <= rBoost.right + 2f
+                && y >= rBoost.top - 6f && y <= rBoost.bottom + 6f;
+    }
+
+    /** 抬手落点允许的触摸偏移（虚拟 px，约 45 物理 px）；按下时锁定的按钮在抬手仍在附近即算点击。 */
+    static final float TOUCH_SLOP_V = 24f;
+
+    boolean nearRect(RectF r, float x, float y, float pad) {
+        return r != null && r.width() > 0f && x >= r.left - pad && x <= r.right + pad
+                && y >= r.top - pad && y <= r.bottom + pad;
+    }
+
     int hit(float x, float y) {
         for (int i = 0; i < 4; i++) if (rNav[i].contains(x, y)) return i;
         if (rDisc.contains(x, y)) return 6;
-        if (rBoost.contains(x, y)) return 9;
+        if (hitBoost(x, y)) return 9;
         if (rRotate.contains(x, y)) return 7;
         if (rSleep.contains(x, y)) return 8;
         return -1;
@@ -897,7 +920,7 @@ public class CastChrome extends View {
             if (h >= 0) invalidate();
             return true;
         }
-        if (act == MotionEvent.ACTION_MOVE) {
+        if (act == MotionEvent.ACTION_MOVE || act == MotionEvent.ACTION_POINTER_DOWN || act == MotionEvent.ACTION_POINTER_UP) {
             return downChrome || pressed >= 0;
         }
         if (act == MotionEvent.ACTION_UP) {
@@ -906,9 +929,12 @@ public class CastChrome extends View {
             boolean was = downChrome;
             pressed = -1;
             downChrome = false;
-            if (p >= 0 && h == p) fire(p);
+            // 点击判定：按下时锁定的 handler 为准；抬手在同按钮内或仍在手指抖动容差内都触发，不再因轻微滑出边界丢点击。
+            boolean fireIt = p >= 0 && (h == p || nearRect(rectOfHandler(p), x, y, TOUCH_SLOP_V));
+            if (fireIt) fire(p);
+            Log.i(RTAG, "finger up downHandler=" + p + " upHit=" + h + " fire=" + fireIt + " x=" + Math.round(x) + " y=" + Math.round(y));
             invalidate();
-            return was || h >= 0;
+            return was || h >= 0 || fireIt;
         }
         if (act == MotionEvent.ACTION_CANCEL) {
             boolean was = downChrome;

@@ -62,7 +62,7 @@ public class Injector {
     static volatile boolean blWatchStarted = false;
 
     // ---------------- HDMI 声音增强：全局响度增强（AOSP LoudnessEnhancer 目标增益） ----------------
-    // App 只发目标档位 hdmi_boost <dB>；守护在检测到 HDMI 音频输出时把 LoudnessEnhancer 挂到全局输出混音(session 0)。
+    // App 只发目标档位 hdmi_boost <dB>（0/3/6/9/12/15/18）；守护在检测到 HDMI 音频输出时把 LoudnessEnhancer 挂到全局输出混音(session 0)。
     // 仅影响 HDMI 输出路径，退出投送 / FIFO 断开 / HDMI 拔出时销毁效果器还原。
     static final Object AUDIO_BOOST_LOCK = new Object();
     static final String AUDIO_BOOST_TAG = "Y700Boost";
@@ -105,9 +105,9 @@ public class Injector {
         return fx;
     }
 
-    /** 设置目标增强档位（0=关）；立即尝试应用，之后由 1 秒巡检根据 HDMI 路由变化自动启停。 */
+    /** 设置目标增强档位（0=关，3/6/9/12/15/18 dB）；立即尝试应用，之后由 1 秒巡检根据 HDMI 路由变化自动启停。 */
     static void setAudioBoostDb(int db) {
-        if (db != 0 && db != 3 && db != 6 && db != 9 && db != 12) db = 0;
+        if (db != 0 && db != 3 && db != 6 && db != 9 && db != 12 && db != 15 && db != 18) db = 0;
         synchronized (AUDIO_BOOST_LOCK) {
             audioBoostDb = db;
         }

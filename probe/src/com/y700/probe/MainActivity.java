@@ -117,7 +117,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     View blackoutView;
     float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
-    int hdmiBoostDb = 0; // HDMI 声音增强档位：0/3/6/9/12 dB，投送时发给 root 守护配置全局 LoudnessEnhancer 目标增益
+    int hdmiBoostDb = 0; // HDMI 声音增强档位：0/3/6/9/12/15/18 dB，投送时发给 root 守护配置全局 LoudnessEnhancer 目标增益
 
     long touchDownTime = 0;
 
@@ -352,7 +352,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         keepAwake = prefs.getBoolean("keep_awake", false);
         uiReversed = prefs.getBoolean("ui_reverse", false);
         hdmiBoostDb = prefs.getInt("hdmi_boost_db", 0);
-        if (hdmiBoostDb != 0 && hdmiBoostDb != 3 && hdmiBoostDb != 6 && hdmiBoostDb != 9 && hdmiBoostDb != 12) hdmiBoostDb = 0;
+        if (hdmiBoostDb != 0 && hdmiBoostDb != 3 && hdmiBoostDb != 6 && hdmiBoostDb != 9
+                && hdmiBoostDb != 12 && hdmiBoostDb != 15 && hdmiBoostDb != 18) hdmiBoostDb = 0;
         applyUiOrientation();
 
         root = new FrameLayout(this);
@@ -1755,9 +1756,9 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onHdmiBoost() {
-            // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→关；发给 root 守护实际配置全局 LoudnessEnhancer 目标增益。
+            // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→+15→+18→关；发给 root 守护实际配置全局 LoudnessEnhancer 目标增益。
             setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
-            int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : 0)));
+            int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : (hdmiBoostDb == 12 ? 15 : (hdmiBoostDb == 15 ? 18 : 0)))));
             hdmiBoostDb = next;
             prefs.edit().putInt("hdmi_boost_db", next).apply();
             chrome.setHdmiBoostDb(next);
