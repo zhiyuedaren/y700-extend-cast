@@ -22,7 +22,7 @@ import java.util.Locale;
  *  - y=900..1002（对应真机 194px 高）是整块石墨底控制台，只有一行，全部垂直居中：
  *      左侧：返回 / 主页 / 多任务 / 应用 四个大号圆角按钮（90×78）
  *      中间：两行遥测面板（上：输出+刷新率 / 实时帧率 / 旁路充电标志；下：渲染 / GPU / CPU / 内存）
- *      右侧：翻转界面 / 立即息屏 / 断开（90/82/88×78）；触控板与恒亮无意义的“直接触控”入口均已移除
+ *      右侧：声音增强 / 翻转界面 / 立即息屏 / 断开（96/90/82/88×78）；声音增强当前仅 UI 档位原型，音频效果器待接入
  * 电视端不复用宿主触摸实例；仅纯桌面时由 TvDockOverlay 调用只读 drawTvDock 镜像到底部，其余时候保持纯 16:9 满屏。
  */
 public class CastChrome extends View {
@@ -33,6 +33,7 @@ public class CastChrome extends View {
         void onApps();
         void onRotateUi();
         void onSleepNow();
+        void onHdmiBoost();
         void onDisconnect();
         void onCastExitConfirmed();
         void onCastExitCanceled();
@@ -55,13 +56,14 @@ public class CastChrome extends View {
     int gpu = -1, cpu = -1;
     int bypass = -1; // 1=旁路充电已开启，0=未开启，-1=未知
     long memUsed = 0, memTotal = 0;
+    int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12 dB）；仅 UI 档位状态，音频效果器待接入
 
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
     boolean downChrome = false;
     // 第二屏底座底栏遥控焦点：只遍历可操作按钮，跳过恒亮 noop 的“直接触控”和遥测区。
-    static final int[] REMOTE_ORDER = {0, 1, 2, 3, 7, 8, 6}; // 返回/主页/多任务/应用/翻转/息屏/断开
-    static final String[] REMOTE_NAMES = {"back", "home", "recents", "apps", "rotate_ui", "sleep", "disconnect"};
+    static final int[] REMOTE_ORDER = {0, 1, 2, 3, 9, 7, 8, 6}; // 返回/主页/多任务/应用/声音增强/翻转/息屏/断开
+    static final String[] REMOTE_NAMES = {"back", "home", "recents", "apps", "hdmi_boost", "rotate_ui", "sleep", "disconnect"};
     static final String RTAG = "Y700Chrome";
     boolean remoteFocusVisible = false;
     int remoteFocus = 3; // 默认锚点：应用
@@ -79,6 +81,7 @@ public class CastChrome extends View {
 
     final RectF rDeck = new RectF(0, DECK_TOP, DW, DH);
     final RectF rDisc = new RectF();
+    final RectF rBoost = new RectF();
     final RectF rRotate = new RectF();
     final RectF rSleep = new RectF();
     final RectF[] rNav = {new RectF(), new RectF(), new RectF(), new RectF()};
@@ -154,13 +157,23 @@ public class CastChrome extends View {
             x += 90f + gap;
         }
 
-        // 右侧三颗：翻转界面90 / 立即息屏82 / 断开88，gap8；总宽276，靠右位于1296..1572。
+        // 右侧四颗：声音增强96 / 翻转界面90 / 立即息屏82 / 断开88，gap8；总宽380，靠右位于1192..1572。
         // 恒亮无操作的“直接触控”按钮已移除，腾出的空间留给中部遥测面板。
         float gapR = 8f;
         float right = DW - 28f;
         rDisc.set(right - 88f, top, right, top + h);
         rSleep.set(rDisc.left - gapR - 82f, top, rDisc.left - gapR, top + h);
         rRotate.set(rSleep.left - gapR - 90f, top, rSleep.left - gapR, top + h);
+        // 新增：声音增强 96×78，位于翻转界面左侧，1192..1288；右侧四颗总宽 380。
+        rBoost.set(rRotate.left - gapR - 96f, top, rRotate.left - gapR, top + h);
+    }
+
+    /** HDMI 声音增强档位（dB）：0=关，其他为前级增益；只更新 UI 状态。 */
+    public void setHdmiBoostDb(int db) {
+        if (this.hdmiBoostDb != db) {
+            this.hdmiBoostDb = db;
+            invalidate();
+        }
     }
 
     void bar(Canvas c, float x, float y, float w, float pct, int color) {
@@ -335,6 +348,7 @@ public class CastChrome extends View {
 
     private RectF rectOfHandler(int h) {
         if (h >= 0 && h < 4) return rNav[h];
+        if (h == 9) return rBoost;
         if (h == 7) return rRotate;
         if (h == 8) return rSleep;
         if (h == 6) return rDisc;
@@ -465,7 +479,23 @@ public class CastChrome extends View {
             lt.setTextAlign(Paint.Align.LEFT);
         }
 
-        // 右侧：翻转界面 / 立即息屏 / 断开（直接触控恒亮占位按钮已移除）
+        // 右侧：声音增强 / 翻转界面 / 立即息屏 / 断开
+
+        // 声音增强：关=中性；已选 +3/+6/+9/+12 dB=青玉高亮并直接显示档位。
+        RectF br = rBoost;
+        boolean bp = pressed == 9;
+        boolean bon = hdmiBoostDb > 0;
+        U.rr(c, br.left, br.top, br.width(), br.height(), 20f,
+                U.fill(bp ? 0x3D4ADEA8 : (bon ? 0x2E4ADEA8 : 0x0FFFFFFF)));
+        U.rr(c, br.left, br.top, br.width(), br.height(), 20f,
+                U.stroke(bp ? 0xCC4ADEA8 : (bon ? 0xAA4ADEA8 : 0x13FFFFFF), bon || bp ? 1.4f : 1f));
+        int bfg = bp ? 0xFFC9FFEA : (bon ? 0xFF8CEBC7 : 0xFFDDE9E3);
+        U.iconBoost(c, br.centerX(), br.top + 27f, 26f, bfg);
+        String bl = bon ? ("+" + hdmiBoostDb + "dB") : "声音增强";
+        TextPaint bt = U.text(bon ? 15.5f : 14.5f, bon ? 0xFFB8FFE8 : bfg, bon ? U.BOLD : U.MED);
+        bt.setTextAlign(Paint.Align.CENTER);
+        c.drawText(bl, br.centerX(), br.top + 60f, bt);
+        bt.setTextAlign(Paint.Align.LEFT);
 
         // 翻转界面（手动切换横屏朝向）
         RectF rr = rRotate;
@@ -505,11 +535,11 @@ public class CastChrome extends View {
 
     void drawMetrics(Canvas c) {
         // 两行紧凑状态面板：上排 输出 / 帧率 / 旁路充电标志；下排 渲染 / GPU / CPU / 内存（带细进度条）。
-        // 移除“直接触控”后，面板向右扩展使用腾出的空间：424..1276、y910..994，距右侧翻转按钮20px。
-        final float L = 424f, R = 1276f, T = 910f, B = 994f;
+        // 右侧新增“声音增强”后遥测面板收窄：424..1172、y910..994，距声音增强按钮20px。
+        final float L = 424f, R = 1172f, T = 910f, B = 994f;
         U.rr(c, L, T, R - L, B - T, 20f, U.fill(0x0BFFFFFF));
         U.rr(c, L, T, R - L, B - T, 20f, U.stroke(0x12FFFFFF, 1f));
-        final float x0 = 444f, x1 = 1260f;
+        final float x0 = 444f, x1 = R - 16f;
         TextPaint lab = U.text(12.5f, MUTED, U.SANS);
         TextPaint unit = U.text(13f, MUTED, U.SANS);
 
@@ -607,8 +637,14 @@ public class CastChrome extends View {
 
     private void tvButton(Canvas c, RectF r, String label, int icon, int handler, boolean warm) {
         boolean press = pressed == handler;
+        boolean boostOn = handler == 9 && hdmiBoostDb > 0;
         int fill, outline, fg, labelColor;
-        if (warm) {
+        if (boostOn && !press) {
+            fill = 0x2E4ADEA8;
+            outline = 0xAA4ADEA8;
+            fg = 0xFF8CEBC7;
+            labelColor = 0xFFB8FFE8;
+        } else if (warm) {
             fill = press ? 0x33FF7A76 : 0x1CFF7A76;
             outline = press ? 0x66FF7A76 : 0x47FF7A76;
             fg = press ? 0xFFFFC1BC : DANGER_TEXT;
@@ -630,6 +666,7 @@ public class CastChrome extends View {
             case 3: U.iconApps(c, cx, iy, 30f, fg); break;
             case 4: U.iconRotate(c, cx, iy, 30f, fg); break;
             case 5: U.iconSleep(c, cx, iy, 30f, fg); break;
+            case 7: U.iconBoost(c, cx, iy, 30f, fg); break;
             default: U.iconPower(c, cx, iy, 30f, fg); break;
         }
         TextPaint lt = U.text(18f, labelColor, press ? U.BOLD : U.MED);
@@ -667,33 +704,39 @@ public class CastChrome extends View {
         c.drawRect(L + 34f, T + 2f, L + W - 34f, T + 2.7f, U.fill(0x20DCFFF1));
 
         final float bt = 952f, bh = 94f;
-        RectF[] tr = new RectF[7];
+        RectF[] tr = new RectF[8];
         for (int i = 0; i < 4; i++) {
             RectF r = new RectF(46f + i * 116f, bt, 46f + i * 116f + 108f, bt + bh);
             tr[i] = r;
             tvButton(c, r, navLabels[i], i, i, false);
         }
-        float[] rw = {108f, 100f, 106f};
-        String[] rl = {"翻转界面", "立即息屏", "断开"};
-        for (int i = 0; i < 3; i++) {
-            float x = 1544f + (i == 0 ? 0f : (i == 1 ? 116f : 224f));
-            RectF r = new RectF(x, bt, x + rw[i], bt + bh);
+        // 右侧四颗：声音增强 96 / 翻转界面 108 / 立即息屏 100 / 断开 106，gap 8；1440..1874。
+        float[] rx = {1440f, 1544f, 1660f, 1768f};
+        float[] rw = {96f, 108f, 100f, 106f};
+        int[] rh = {9, 7, 8, 6};
+        int[] ri = {7, 4, 5, 6};
+        boolean[] rwarm = {false, false, false, true};
+        String boostLabel = hdmiBoostDb > 0 ? ("+" + hdmiBoostDb + "dB") : "声音增强";
+        String[] rl = {boostLabel, "翻转界面", "立即息屏", "断开"};
+        for (int i = 0; i < 4; i++) {
+            RectF r = new RectF(rx[i], bt, rx[i] + rw[i], bt + bh);
             tr[4 + i] = r;
-            tvButton(c, r, rl[i], 4 + i, i == 0 ? 7 : (i == 1 ? 8 : 6), i == 2);
+            tvButton(c, r, rl[i], ri[i], rh[i], rwarm[i]);
         }
 
         // 中部直接复用平板遥测绘制：同一个输出/帧率/渲染/GPU/CPU/内存/旁路充电状态，等比铺在左右按钮之间。
         c.save();
-        float ms = 990f / 852f;
+        float ms = 890f / 748f;
         c.translate(530f - 424f * ms, 949f - 910f * ms);
         c.scale(ms, ms);
         drawMetrics(c);
         c.restore();
 
         for (int i = 0; i < 4; i++) drawTvRemoteFocus(c, tr[i], i);
-        drawTvRemoteFocus(c, tr[4], 7);
-        drawTvRemoteFocus(c, tr[5], 8);
-        drawTvRemoteFocus(c, tr[6], 6);
+        drawTvRemoteFocus(c, tr[4], 9);
+        drawTvRemoteFocus(c, tr[5], 7);
+        drawTvRemoteFocus(c, tr[6], 8);
+        drawTvRemoteFocus(c, tr[7], 6);
     }
 
     /** 电视端只读 Dock 正常桌面态。 */
@@ -793,6 +836,7 @@ public class CastChrome extends View {
     int hit(float x, float y) {
         for (int i = 0; i < 4; i++) if (rNav[i].contains(x, y)) return i;
         if (rDisc.contains(x, y)) return 6;
+        if (rBoost.contains(x, y)) return 9;
         if (rRotate.contains(x, y)) return 7;
         if (rSleep.contains(x, y)) return 8;
         return -1;
@@ -810,6 +854,7 @@ public class CastChrome extends View {
             case 2: listener.onRecents(); break;
             case 3: listener.onApps(); break;
             case 6: listener.onDisconnect(); break;
+            case 9: listener.onHdmiBoost(); break;
             case 7: listener.onRotateUi(); break;
             case 8: listener.onSleepNow(); break;
             default: break;

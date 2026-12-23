@@ -117,6 +117,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     View blackoutView;
     float savedWindowBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     boolean uiReversed = false; // 平板宿主界面横屏朝向：false=原方向(口子朝下)，true=翻转180°(口子朝上)；不影响电视/VD
+    int hdmiBoostDb = 0; // HDMI 声音增强档位 UI：0/3/6/9/12 dB；当前仅界面原型，音频效果器尚未接入
 
     long touchDownTime = 0;
 
@@ -350,6 +351,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         // 新默认：投送时屏幕常亮关闭（未设置过偏好即为 false）；只有用户主动打开才常亮。
         keepAwake = prefs.getBoolean("keep_awake", false);
         uiReversed = prefs.getBoolean("ui_reverse", false);
+        hdmiBoostDb = prefs.getInt("hdmi_boost_db", 0);
+        if (hdmiBoostDb != 0 && hdmiBoostDb != 3 && hdmiBoostDb != 6 && hdmiBoostDb != 9 && hdmiBoostDb != 12) hdmiBoostDb = 0;
         applyUiOrientation();
 
         root = new FrameLayout(this);
@@ -543,6 +546,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
         });
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
+        chrome.setHdmiBoostDb(hdmiBoostDb);
         // v0.5：视频 16:9 顶部对齐（y=0..1710），底部 194px 是独立石墨控制台，完全在视频之外、不遮挡任何画面
 
         panel = new AppPanel(this);
@@ -1744,6 +1748,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         public void onSleepNow() {
             setRemoteOwner(OWNER_CHROME, "chrome sleep");
             sleepHostNow(true);
+        }
+
+        @Override
+        public void onHdmiBoost() {
+            // 声音增强档位：点按/遥控 OK 循环 关→+3→+6→+9→+12→关；当前仅 UI 档位与偏好保存，音频效果器待接入。
+            setRemoteOwner(OWNER_CHROME, "chrome hdmi boost");
+            int next = hdmiBoostDb == 0 ? 3 : (hdmiBoostDb == 3 ? 6 : (hdmiBoostDb == 6 ? 9 : (hdmiBoostDb == 9 ? 12 : 0)));
+            hdmiBoostDb = next;
+            prefs.edit().putInt("hdmi_boost_db", next).apply();
+            chrome.setHdmiBoostDb(next);
+            Log.i("Y700Boost", "HDMI boost UI select db=" + next + " (prototype; audio effect not wired)");
+            toast(next == 0 ? "HDMI 声音增强已关闭" : "HDMI 声音增强 +" + next + " dB（界面预览）");
         }
 
         @Override

@@ -219,6 +219,28 @@ final class U {
         c.drawPath(p, fill(color));
     }
 
+    /** HDMI 声音增强：扬声器 + 声波 + 右上角加号。 */
+    static void iconBoost(Canvas c, float cx, float cy, float s, int color) {
+        float k = s / 24f;
+        Path sp = new Path();
+        sp.moveTo(cx - 10f * k, cy - 3.5f * k);
+        sp.lineTo(cx - 6.5f * k, cy - 3.5f * k);
+        sp.lineTo(cx - 1.5f * k, cy - 8f * k);
+        sp.lineTo(cx - 1.5f * k, cy + 8f * k);
+        sp.lineTo(cx - 6.5f * k, cy + 3.5f * k);
+        sp.lineTo(cx - 10f * k, cy + 3.5f * k);
+        sp.close();
+        c.drawPath(sp, fill(color));
+        Paint wave = stroke(color, 1.9f * k);
+        wave.setStrokeCap(Paint.Cap.ROUND);
+        c.drawArc(new RectF(cx - 4f * k, cy - 6.5f * k, cx + 4.5f * k, cy + 6.5f * k), -48, 96, false, wave);
+        float px = cx + 8.2f * k, py = cy - 5.4f * k, a = 3.5f * k;
+        Paint plus = stroke(color, 2f * k);
+        plus.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(px - a, py, px + a, py, plus);
+        c.drawLine(px, py - a, px, py + a, plus);
+    }
+
     static void iconPlay(Canvas c, float cx, float cy, float s, int color) {
         float k = s / 24f;
         Path path = new Path();
