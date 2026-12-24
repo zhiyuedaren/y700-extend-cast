@@ -1,5 +1,7 @@
 # Y700 四代 16:9「扩展投送」交接说明
 
+> **姊妹项目 / 后续桌面主线（2026-12-24 建立）**：Y700 专属桌面 [`y700-desk`](https://github.com/zhiyuedaren/y700-desk)（本地同级目录 `../y700-desk`，绝对路径 `D:\WORK\Y700\module\y700-desk`，包名规划 `com.y700.desk`）。用户决定另起独立桌面仓库并设为默认桌面，脱离旧 `MainActivity` 历史包袱迭代；其抓帧回显、跨屏注入、跨屏全屏启动与 Taskbar 调研结论均继承自本仓库（完整互链索引见新仓库 `docs/upstream-research.md` 与 `AGENTS.md`）。
+
 > 文档更新：2026-12-21（对应代码状态：2026-12-19 19:45 之后源码未改动）
 > 设备：联想拯救者 Y700 四代（TB322FC，12+256，Android 15 / ZUXOS 1.1.11.044，KernelSU 3.2.4，已 root）
 > 仓库：https://github.com/zhiyuedaren/y700-extend-cast （Private，`main`；`origin = git@github.com:zhiyuedaren/y700-extend-cast.git`）

@@ -2,6 +2,10 @@
 
 > 一页速查；细节以 `README-交接.md` 与源码为准。用户当前指令优先。
 
+## 姊妹项目（后续主线，接手必知）
+- **Y700 专属桌面 `y700-desk`**：本地同级目录 `../y700-desk`（本机绝对路径 `D:\WORK\Y700\module\y700-desk`），远端 https://github.com/zhiyuedaren/y700-desk （SSH `git@github.com:zhiyuedaren/y700-desk.git`）。
+- 定位：用户已拍板另起独立桌面 App 仓库（计划设为默认桌面，包名 `com.y700.desk`），在本仓库投送/抓帧/跨屏注入等已验证成果之上做干净演进。本仓库保留投送历史架构、守护底层实现与调研踩坑结论（尤其 `README-交接.md` 第 9 节 Taskbar 结论与 `docs/扩展直出与插线帧率-调研测试交接.md`），作为两个项目共享的产研底座。
+
 ## 项目速览
 - 联想拯救者 Y700 四代（Android 15，KernelSU root）USB-C DP Alt Mode「扩展投送」：
   App（`com.y700.probe`）→ root 守护进程 `Injector` 经 `y700vd` Binder 创建**受信任虚拟屏**（`TRUSTED | PUBLIC | OWN_CONTENT_ONLY`）→ App 全屏跑在 VD → `Mirror.java` 同帧画到电视 `Presentation`（满屏 16:9）+ 平板预览（严格 16:9，缓冲 1600×900，不拉伸）→ 预览触控/触控板写 FIFO → 守护进程注入回 VD；文字输入用虚拟屏内的系统输入法（微信/ZUI 自带），App 不改默认输入法。
