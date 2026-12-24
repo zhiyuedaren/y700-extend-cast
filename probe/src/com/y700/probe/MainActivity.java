@@ -10,9 +10,11 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -92,6 +94,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     PreviewParkedView parkedView;
     CursorView cursorView;
     CastChrome chrome;
+    Bitmap tvOvlBmp;
+    Canvas tvOvlCanvas;
     AppPanel panel;
 
     Mirror mirror;
@@ -121,6 +125,23 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     Surface tvSurface;
     int tvW = 0, tvH = 0;
     int vdId = -1;
+
+    // ---- 显示器直出控制台（extMode）：不建 VD、不走 Mirror，casting 保持 false ----
+    boolean extMode = false;
+    SurfaceView extPreviewSv;
+    ExtPreviewSession extPreview;
+    ExtAppPanel extPanel;
+    int extDispId = -1, extModeW = 2560, extModeH = 1440, extLogicalW = 2560, extLogicalH = 1440;
+    float extHz = 60f;
+    String extName = "外接显示器";
+    String extCastPkg = null, extCastLabel = null; // null = S1 空闲；非空 = S2 投放中
+    boolean extLaunching = false;
+    long extLaunchToken = 0, extLaunchStartMs = 0, extLaunchDoneMs = 0, extLastTasksReqMs = 0;
+    int extInputMode = 0; // 0 直接触控 / 1 触控板（仅本次会话，不改用户 y700.xml 的 input 偏好）
+    float extTpCurEx = 0f, extTpCurEy = 0f, extTpPrevX = 0f, extTpPrevY = 0f, extTpDownX = 0f, extTpDownY = 0f;
+    long extTpDownMs = 0;
+    boolean extTpMoved = false;
+    long lastSecureToastMs = 0L;
 
     int resolutionIdx = 0; // 0: 2560x1440@320, 1: 1920x1080@240, 2: 3840x2160@480
     int frameLimitHz = 60; // 首屏刷新率：30/60/120，仅作为虚拟屏创建时的原生刷新率，不做输出丢帧/软件门控
@@ -307,6 +328,16 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             if (intent.hasExtra("coalesce")) {
                 coalesceMove = intent.getIntExtra("coalesce", 1) != 0;
                 log("coalesce -> " + coalesceMove);
+            }
+            if (intent.hasExtra("tv")) {
+                int tv = intent.getIntExtra("tv", -1);
+                if (tv == 0) { detachTvPresentation("debug"); log("dbg tv detach"); }
+                else if (tv == 1) { attachTvPresentation(); log("dbg tv attach"); }
+            }
+            if (intent.hasExtra("pump")) {
+                int pu = intent.getIntExtra("pump", -1);
+                if (pu == 0) { ComposePump.stop(); log("dbg pump stop"); }
+                else if (pu == 1 && vdId > 0) { ComposePump.start(getApplicationContext(), vdId); log("dbg pump start vd=" + vdId); }
             }
             int m = intent.getIntExtra("mode", -1);
             if (m >= 0) {
@@ -525,7 +556,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
      * （状态指标 + 操作按钮）。视频区域零遮挡、零拉伸、零裁切；电视端仍是纯 16:9 满屏。
      */
     void fitPreview16x9() {
-        if (previewSv == null || castRoot == null) return;
+        if (castRoot == null || (previewSv == null && extPreviewSv == null)) return;
         int w = castRoot.getWidth(), h = castRoot.getHeight();
         if (w <= 0 || h <= 0) return;
         int pw = w, ph = Math.round(w * 9f / 16f);
@@ -533,22 +564,23 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             ph = h;
             pw = Math.round(h * 16f / 9f);
         }
-        ViewGroup.LayoutParams raw = previewSv.getLayoutParams();
+        applyPreviewLp(previewSv, pw, ph);
+        applyPreviewLp(extPreviewSv, pw, ph);
+    }
+
+    private void applyPreviewLp(SurfaceView v, int pw, int ph) {
+        if (v == null) return;
+        ViewGroup.LayoutParams raw = v.getLayoutParams();
         if (!(raw instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
         int g = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        if (lp.width == pw && lp.height == ph && lp.gravity == g && lp.topMargin == 0 && lp.bottomMargin == 0) {
-            log("preview fit 16:9 top ok " + pw + "x" + ph + " (root " + w + "x" + h + ")");
-            return;
-        }
-        log("preview refit 16:9 top " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+        if (lp.width == pw && lp.height == ph && lp.gravity == g && lp.topMargin == 0 && lp.bottomMargin == 0) return;
         lp.width = pw;
         lp.height = ph;
         lp.gravity = g;
         lp.topMargin = 0;
         lp.bottomMargin = 0;
-        previewSv.setLayoutParams(lp);
-        log("preview fit 16:9 top " + pw + "x" + ph + " (root " + w + "x" + h + ")");
+        v.setLayoutParams(lp);
     }
 
     void buildCastView() {
@@ -595,6 +627,13 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             }
         });
 
+        // 直出预览专用独立 SurfaceView：与旧 previewSv 互不共用 Surface，避免两个生产者抢同一 Surface
+        extPreviewSv = new SurfaceView(this);
+        castRoot.addView(extPreviewSv, new FrameLayout.LayoutParams(initW, initPh, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        extPreviewSv.setVisibility(View.GONE);
+        extPreview = new ExtPreviewSession(this, extPreviewSv);
+        extPreviewSv.setOnTouchListener(this::onExtPreviewTouch);
+
         parkedView = new PreviewParkedView(this);
         parkedView.setVisibility(View.GONE);
         castRoot.addView(parkedView, new FrameLayout.LayoutParams(-1, -1));
@@ -607,26 +646,26 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         chrome = new CastChrome(this);
         chrome.setListener(chromeListener);
-        chrome.setTvInvalidator(() -> {
-            TvPresentation p = tvPres;
-            if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
-        });
+        chrome.setTvInvalidator(() -> invalidateTvOverlayNow());
         castRoot.addView(chrome, new FrameLayout.LayoutParams(-1, -1));
         chrome.setHdmiBoostDb(hdmiBoostDb);
         // v0.5：视频 16:9 顶部对齐（y=0..1710），底部 194px 是独立石墨控制台，完全在视频之外、不遮挡任何画面
 
         panel = new AppPanel(this);
         panel.setListener(panelListener);
-        panel.setTvInvalidator(() -> {
-            TvPresentation p = tvPres;
-            if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
-        });
+        panel.setTvInvalidator(() -> invalidateTvOverlayNow());
         panel.setVisibility(View.GONE);
         castRoot.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+
+        extPanel = new ExtAppPanel(this);
+        extPanel.setListener(extPanelListener);
+        extPanel.setVisibility(View.GONE);
+        castRoot.addView(extPanel, new FrameLayout.LayoutParams(-1, -1));
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (extMode) return super.dispatchKeyEvent(event); // 直出模式不走 VD 的 HOME/MENU/遥控捕获路由
         // 第二屏：HOME 房子键无论何页面/何模态/何 owner，都只执行一次“回主页普通模式”。
         if (casting && handleHomeKey(event)) return true;
         // 第二屏：MENU 先进入缓冲判定（短按给 App 菜单，长按全局呼出运行中），不直接透传给第三方。
@@ -1015,10 +1054,76 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (!changed && !force) return;
         if (changed) Log.i(TVDOCK_TAG, "tv overlay " + tvOverlayModeName(tvOverlayMode) + " -> " + tvOverlayModeName(nm) + " owner=" + OWNER_NAMES[remoteOwner] + " vdApp=" + vdThirdPartyForeground + " panel=" + (panel != null && panel.getVisibility() == View.VISIBLE));
         tvOverlayMode = nm;
-        TvPresentation p = tvPres;
-        if (p != null && p.overlay != null) {
-            if (force) p.overlay.postInvalidateOnAnimation();
-            else p.overlay.invalidate();
+        invalidateTvOverlayNow();
+    }
+
+    /**
+     * 电视端覆盖层（Dock/面板/音量条/退出确认）改为离屏位图 + Mirror GL 叠加进电视帧：
+     * 不额外挂系统窗口/图层，HDMI 端永远只有 SurfaceView 一层视频，SurfaceFlinger 合成开销减半。
+     */
+    final Runnable tvOverlayRenderTask = new Runnable() {
+        @Override public void run() {
+            renderTvOverlay();
+        }
+    };
+
+    void renderTvOverlay() {
+        Mirror m = mirror;
+        if (m == null) return;
+        boolean exitConf = chrome != null && chrome.isExitConfirmVisible();
+        int mode = computeTvOverlayMode();
+        boolean vol = tvVolumeOsdActive && tvVolumeOsdShown;
+        boolean full = exitConf || mode == 2 || mode == 3;
+        boolean dock = !full && (mode == 1 || mode == 4);
+        boolean want = casting && tvPres != null && tvReady && tvSurface != null && !softScreenOff && chrome != null
+                && (full || dock || vol);
+        if (!want) {
+            synchronized (m.ovlLock) { m.setTvOverlayLocked(null, 0, 0); }
+            return;
+        }
+        int tw = tvW > 0 ? tvW : 1920, th = tvH > 0 ? tvH : 1080;
+        float k = Math.min(tw / 1920f, th / 1080f);
+        if (k <= 0f) return;
+        int l, t, r, b;
+        if (full) {
+            l = 0; t = 0; r = 1920; b = 1080;
+        } else {
+            l = 1920; t = 1080; r = 0; b = 0;
+            if (dock) { l = 0; if (t > 800) t = 800; r = 1920; b = 1080; }
+            if (vol) { if (l > 30) l = 30; if (t > 295) t = 295; if (r < 215) r = 215; if (b < 785) b = 785; }
+        }
+        int x = Math.round(l * k), y = Math.round(t * k);
+        int wpx = Math.max(1, Math.round((r - l) * k)), hpx = Math.max(1, Math.round((b - t) * k));
+        int fw = Math.round(1920f * k), fh = Math.round(1080f * k);
+        Bitmap bmp = tvOvlBmp;
+        if (bmp == null || bmp.getWidth() != wpx || bmp.getHeight() != hpx) {
+            if (bmp != null) bmp.recycle();
+            bmp = Bitmap.createBitmap(wpx, hpx, Bitmap.Config.ARGB_8888);
+            tvOvlBmp = bmp;
+            tvOvlCanvas = new Canvas(bmp);
+        }
+        Canvas c = tvOvlCanvas;
+        synchronized (m.ovlLock) {
+            c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
+            c.save();
+            c.translate(-l * k, -t * k);
+            if (exitConf) {
+                chrome.drawTvExitConfirm(c, fw, fh);
+            } else if (mode == 3 && panel != null) {
+                panel.drawTvOverlay(c, fw, fh);
+            } else if (mode == 4) {
+                float remain = 0f;
+                if (tvFloatDockUntil > 0L) {
+                    remain = Math.max(0f, Math.min(1f,
+                            (tvFloatDockUntil - SystemClock.uptimeMillis()) / (float) TV_FLOAT_DOCK_IDLE_MS));
+                }
+                chrome.drawTvFloatDock(c, fw, fh, remain);
+            } else if (mode == 1) {
+                chrome.drawTvDock(c, fw, fh);
+            }
+            if (vol) chrome.drawTvVolume(c, fw, fh, tvVolumeOsdPercent, tvVolumeOsdMuted);
+            c.restore();
+            m.setTvOverlayLocked(bmp, x, y);
         }
     }
 
@@ -1033,7 +1138,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     // ---------------- 电视端左侧平板音量 OSD ----------------
     boolean hasTvOutputNow() {
         TvPresentation p = tvPres;
-        if (!casting || p == null || p.overlay == null || !tvReady || tvSurface == null) return false;
+        if (!casting || p == null || !tvReady || tvSurface == null) return false;
         try { return tvSurface.isValid(); } catch (Throwable ignored) { return false; }
     }
 
@@ -1043,8 +1148,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     }
 
     void invalidateTvOverlayNow() {
-        TvPresentation p = tvPres;
-        if (p != null && p.overlay != null) p.overlay.postInvalidateOnAnimation();
+        h.removeCallbacks(tvOverlayRenderTask);
+        h.post(tvOverlayRenderTask);
     }
 
     final Runnable tvVolumeHideTask = new Runnable() {
@@ -1501,6 +1606,11 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
 
         @Override
+        public void onExtConsole() {
+            startExtConsole();
+        }
+
+        @Override
         public void onResolution(int idx) {
             resolutionIdx = idx;
             prefs.edit().putInt("res", idx).apply();
@@ -1941,6 +2051,352 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         if (msg != null) toast(msg);
     }
 
+    // ---------------- 直出控制台（extMode）具体实现 ----------------
+    final ExtAppPanel.Listener extPanelListener = new ExtAppPanel.Listener() {
+        @Override public void onPick(String pkg, String cls, String label) {
+            onExtLaunchPick(pkg, cls, label);
+        }
+        @Override public void onClose() {
+            closeExtPicker();
+        }
+    };
+
+    void startExtConsole() {
+        if (extMode) return;
+        Display ext = findExternal();
+        if (ext == null) {
+            toast("请先插上 HDMI 显示器");
+            return;
+        }
+        if (casting) {
+            // 正在旧虚拟屏投送：先停旧投送再进直出（延时 450ms 等旧清理走完）
+            stopCasting("switch to ext direct");
+            h.postDelayed(this::startExtConsole, 450);
+            return;
+        }
+        extMode = true;
+        refreshExtDisplayInfo();
+        Bridge.connect(getApplicationContext());
+        Bridge.send("need_binder");
+        Bridge.send("inj_disp " + extDispId);
+
+        extCastPkg = null;
+        extCastLabel = null;
+        extLaunching = false;
+        extInputMode = 0;
+        screenIsOff = false;
+        softScreenOff = false;
+
+        home.setVisibility(View.GONE);
+        castRoot.setVisibility(View.VISIBLE);
+        previewSv.setVisibility(View.VISIBLE);
+        extPreviewSv.setVisibility(View.VISIBLE);
+        fitPreview16x9();
+        panel.setVisibility(View.GONE);
+        chrome.hideRemoteFocus();
+        chrome.setExtMode(true, false);
+        setBeat(false);
+        hideSystemBars();
+
+        // 让显示器空闲时停在 ZUI 原生扩展桌面（画中画抑制在守护 extHome 内处理）
+        Bridge.send("ext_home " + extDispId);
+        extPreview.setSource(extDispId, 0, 0, 15);
+        extPreview.setPaused(false);
+        extPreview.start();
+
+        openExtPicker(); // 进控制台先给出可选应用列表，用户关掉即可只看桌面预览
+        h.removeCallbacks(extTick);
+        h.postDelayed(extTick, 400);
+        log("enter ext console displayId=" + extDispId + " mode=" + extModeW + "x" + extModeH + "@" + Math.round(extHz));
+    }
+
+    void refreshExtDisplayInfo() {
+        if (dm == null) dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        ExtScreen.Info info = ExtScreen.read(dm);
+        if (info == null) return;
+        boolean dispChanged = extDispId != info.displayId;
+        extDispId = info.displayId;
+        extName = info.name;
+        extModeW = info.modeW;
+        extModeH = info.modeH;
+        extLogicalW = info.logicalW;
+        extLogicalH = info.logicalH;
+        extHz = info.hz;
+        if (dispChanged && extMode) {
+            Bridge.send("inj_disp " + extDispId);
+            if (extPreview != null) extPreview.setSource(extDispId, 0, 0, extCastPkg != null ? 60 : 15);
+            log("ext display rebind d=" + extDispId + " " + extModeW + "x" + extModeH);
+        }
+        if (extPanel != null && extPanel.getVisibility() == View.VISIBLE) {
+            extPanel.setSubtitle(extName + " · " + extModeW + "×" + extModeH);
+        }
+    }
+
+    void openExtPicker() {
+        if (!extMode || extPanel == null) return;
+        extPanel.setSubtitle(extName + " · " + extModeW + "×" + extModeH);
+        extPanel.open();
+        if (extPreview != null) extPreview.setFps(10);
+    }
+
+    void closeExtPicker() {
+        if (extPanel != null) extPanel.setVisibility(View.GONE);
+        if (extPreview != null) extPreview.setFps(extCastPkg != null ? 60 : 15);
+    }
+
+    void onExtLaunchPick(String pkg, String cls, String label) {
+        if (!extMode || extDispId <= 0) return;
+        String prevPkg = extCastPkg;
+        closeExtPicker();
+        extLaunching = true;
+        extLaunchStartMs = SystemClock.uptimeMillis();
+        extLaunchToken = System.currentTimeMillis();
+        extCastPkg = pkg;
+        extCastLabel = label;
+        Bridge.connect(getApplicationContext());
+        Bridge.send("inj_disp " + extDispId);
+        Bridge.send("ext_cast " + extLaunchToken + " " + extDispId + " " + pkg + " " + cls
+                + " " + (prevPkg == null ? "-" : prevPkg));
+        if (extPreview != null) extPreview.setFps(60);
+        log("ext pick cast pkg=" + pkg + " cls=" + cls + " prev=" + prevPkg + " token=" + extLaunchToken);
+        toast("正在投放到显示器：" + label);
+    }
+
+    void extGoHome(String why) {
+        if (!extMode) return;
+        extLaunching = false;
+        extCastPkg = null;
+        extCastLabel = null;
+        Bridge.send("ext_home " + extDispId);
+        if (extPreview != null) extPreview.setFps(15);
+        log("extGoHome " + why);
+    }
+
+    void onExtChromeBack() {
+        if (extPanel != null && extPanel.getVisibility() == View.VISIBLE) closeExtPicker();
+        else Bridge.send("key 4"); // 注入目标已被 inj_disp 设为 extDispId
+    }
+
+    void onExtBackPressed() {
+        if (extPanel != null && extPanel.getVisibility() == View.VISIBLE) {
+            closeExtPicker();
+            return;
+        }
+        if (extCastPkg != null || extLaunching) {
+            // S2 时系统 Back = 结束本次投放回 S1（不把平板 App 直接退掉）
+            if (extCastPkg != null) Bridge.send("vd_close " + extDispId + " " + extCastPkg);
+            h.postDelayed(() -> { if (extMode) Bridge.send("ext_home " + extDispId); }, 300);
+            extLaunching = false;
+            extCastPkg = null;
+            extCastLabel = null;
+            if (extPreview != null) extPreview.setFps(15);
+            log("ext back from S2 -> S1");
+            return;
+        }
+        exitExtConsole("back in S1");
+    }
+
+    void exitExtConsole(String why) {
+        if (!extMode) return;
+        log("exitExtConsole " + why);
+        h.removeCallbacks(extTick);
+        if (extPreview != null) extPreview.setPaused(true);
+        if (extPreviewSv != null) extPreviewSv.setVisibility(View.GONE);
+        if (extPanel != null) extPanel.setVisibility(View.GONE);
+        if (extDispId > 0) {
+            Bridge.send("ext_clean " + extDispId);
+            Bridge.send("ext_home " + extDispId);
+        }
+        Bridge.send("inj_disp -1"); // 恢复注入目标默认（不残留打到外接屏）
+        extMode = false;
+        extCastPkg = null;
+        extCastLabel = null;
+        extLaunching = false;
+        chrome.setExtMode(false, false);
+        chrome.hideRemoteFocus();
+        castRoot.setVisibility(View.GONE);
+        home.setVisibility(View.VISIBLE);
+        home.onHomeShown();
+        refreshHome();
+        refreshBeat();
+        hideSystemBars();
+    }
+
+    void toggleExtInputMode() {
+        if (!extMode) return;
+        extInputMode = extInputMode == 0 ? 1 : 0;
+        chrome.setExtMode(true, extInputMode == 1);
+        if (extInputMode == 1) {
+            // 进入触控板模式：先让鼠标悬停在外接屏中心，系统光标跟随 mm 显示在显示器上
+            extTpCurEx = extLogicalW * 0.5f;
+            extTpCurEy = extLogicalH * 0.5f;
+            Bridge.sendQuiet(String.format(Locale.US, "mm %.1f %.1f", extTpCurEx, extTpCurEy));
+            toast("触控板模式：滑动移光标，单指点按，双指滑动滚轮");
+        } else {
+            toast("直接触控模式：点按预览画面即点显示器");
+        }
+    }
+
+    boolean onExtPreviewTouch(View v, MotionEvent ev) {
+        if (!extMode || extDispId <= 0) return true;
+        int action = ev.getActionMasked();
+        int vw = Math.max(1, v.getWidth()), vh = Math.max(1, v.getHeight());
+        if (extInputMode == 0) {
+            // 多指直接触控：mt <action> <idx> <dt> <et> <n> <x0> <y0> <pid0> ...
+            if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
+                    && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL
+                    && action != MotionEvent.ACTION_POINTER_DOWN && action != MotionEvent.ACTION_POINTER_UP) return true;
+            int n = ev.getPointerCount();
+            if (n <= 0 || n > 10) return true;
+            StringBuilder sb = new StringBuilder();
+            sb.append("mt ").append(action).append(' ').append(ev.getActionIndex()).append(' ')
+                    .append(ev.getDownTime()).append(' ').append(ev.getEventTime()).append(' ').append(n);
+            for (int i = 0; i < n; i++) {
+                float[] xy = ExtPreviewSession.mapToExt(ev.getX(i), ev.getY(i), vw, vh, extLogicalW, extLogicalH);
+                sb.append(' ').append(String.format(Locale.US, "%.1f %.1f %d", xy[0], xy[1], ev.getPointerId(i)));
+            }
+            Bridge.sendQuiet(sb.toString());
+            return true;
+        }
+
+        // 触控板模式：单指相对移动 mm、短点按 mc、双指上下 ms
+        if (action == MotionEvent.ACTION_DOWN) {
+            float[] p = ExtPreviewSession.mapToExt(ev.getX(), ev.getY(), vw, vh, extLogicalW, extLogicalH);
+            extTpPrevX = p[0]; extTpPrevY = p[1];
+            extTpDownX = p[0]; extTpDownY = p[1];
+            extTpDownMs = ev.getEventTime();
+            extTpMoved = false;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (ev.getPointerCount() >= 2) {
+                float[] a = ExtPreviewSession.mapToExt(ev.getX(0), ev.getY(0), vw, vh, extLogicalW, extLogicalH);
+                float[] b = ExtPreviewSession.mapToExt(ev.getX(1), ev.getY(1), vw, vh, extLogicalW, extLogicalH);
+                float avgY = (a[1] + b[1]) * 0.5f;
+                float dy = avgY - extTpPrevY;
+                extTpPrevY = avgY;
+                if (Math.abs(dy) > 2f) {
+                    Bridge.sendQuiet(String.format(Locale.US, "ms %.1f %.1f %.3f 0", extTpCurEx, extTpCurEy, dy * 0.008f));
+                }
+                return true;
+            }
+            float[] p = ExtPreviewSession.mapToExt(ev.getX(), ev.getY(), vw, vh, extLogicalW, extLogicalH);
+            float dx = p[0] - extTpPrevX, dy = p[1] - extTpPrevY;
+            extTpPrevX = p[0]; extTpPrevY = p[1];
+            if (Math.hypot(p[0] - extTpDownX, p[1] - extTpDownY) > extLogicalW * 0.006f) extTpMoved = true;
+            extTpCurEx = Math.max(0f, Math.min(extLogicalW - 1f, extTpCurEx + dx * 1.3f));
+            extTpCurEy = Math.max(0f, Math.min(extLogicalH - 1f, extTpCurEy + dy * 1.3f));
+            Bridge.sendQuiet(String.format(Locale.US, "mm %.1f %.1f", extTpCurEx, extTpCurEy));
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            if (!extTpMoved && ev.getEventTime() - extTpDownMs < 350) {
+                Bridge.sendQuiet(String.format(Locale.US, "mc %.1f %.1f", extTpCurEx, extTpCurEy));
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) return true;
+        return true;
+    }
+
+    private String readFileFirstLine(String name) {
+        java.io.File f = new java.io.File(getFilesDir(), name);
+        if (!f.exists()) return null;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            return br.readLine();
+        } catch (Throwable t) { return null; }
+    }
+
+    private String readFirstExtTaskPkg() {
+        java.io.File f = new java.io.File(getFilesDir(), "tasks.txt");
+        if (!f.exists()) return null;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            String line = br.readLine(); // ok <ts> <displayId>
+            if (line == null) return null;
+            String[] hp = line.trim().split("\\s+");
+            if (hp.length < 3 || !String.valueOf(extDispId).equals(hp[2])) return null;
+            String ts = hp[1];
+            try { if (Long.parseLong(ts) < extLaunchDoneMs) return null; } catch (Throwable t) { return null; }
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("task ")) {
+                    String[] p = line.trim().split("\\s+");
+                    return p.length >= 3 ? p[2] : null;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
+    final Runnable extTick = new Runnable() {
+        @Override public void run() {
+            if (!extMode) return;
+            Perf.sample(getApplicationContext());
+            int wantFps = extCastPkg != null ? 60 : (extPanel.getVisibility() == View.VISIBLE ? 10 : 15);
+            if (extPreview != null) extPreview.setFps(wantFps);
+            float fps = extPreview != null ? extPreview.fps : 0f;
+            float workMs = extPreview != null ? (extPreview.avgCapMs + extPreview.avgDrawMs) : 0f;
+            chrome.setState(extModeW + "×" + extModeH, Math.round(extHz) + "Hz", fps, workMs,
+                    Perf.gpu, Perf.cpu, Perf.bypass, chrome.memUsed, chrome.memTotal, extCastPkg != null ? 60 : 30);
+
+            long nowUp = SystemClock.uptimeMillis();
+            if (extPreview != null && extPreview.secure && nowUp - lastSecureToastMs > 12000) {
+                lastSecureToastMs = nowUp;
+                toast("该内容受版权保护，平板不显示预览（显示器画面正常）");
+            }
+
+            // 1) 投放启动结果轮询
+            if (extLaunching) {
+                String line = readFileFirstLine("ext_launch.txt");
+                if (line != null) {
+                    String[] p = line.trim().split("\\s+");
+                    if (p.length >= 9) {
+                        long tok = Long.parseLong(p[1]);
+                        if (tok == extLaunchToken) {
+                            int ok = Integer.parseInt(p[3]);
+                            if (ok == 1) {
+                                extLaunching = false;
+                                extLaunchDoneMs = System.currentTimeMillis();
+                                log("ext launch OK pkg=" + extCastPkg + " bounds=" + p[5] + "," + p[6] + " " + p[7] + "x" + p[8]);
+                            } else if (ok == 0) {
+                                extLaunching = false;
+                                extCastPkg = null;
+                                extCastLabel = null;
+                                if (extPreview != null) extPreview.setFps(15);
+                                toast("该应用未能全屏投到显示器（已回桌面，可换其它应用）");
+                                Bridge.send("ext_home " + extDispId);
+                            }
+                        }
+                    }
+                }
+                if (extLaunching && nowUp - extLaunchStartMs > 7000) {
+                    extLaunching = false;
+                    extCastPkg = null;
+                    extCastLabel = null;
+                    if (extPreview != null) extPreview.setFps(15);
+                    toast("投放超时，已回显示器桌面");
+                    Bridge.send("ext_home " + extDispId);
+                }
+            }
+
+            // 2) App 自退出检测（每 1.5s 拉一次 ext 任务快照，top 变回 ZUI launcher 则回 S1）
+            if (!extLaunching && extCastPkg != null) {
+                if (nowUp - extLastTasksReqMs > 1500) {
+                    extLastTasksReqMs = nowUp;
+                    Bridge.sendQuiet("vd_tasks " + extDispId);
+                }
+                String topPkg = readFirstExtTaskPkg();
+                if ("com.zui.launcher".equals(topPkg) && System.currentTimeMillis() - extLaunchDoneMs > 3500) {
+                    log("ext top became zui launcher -> S1 (self-exit)");
+                    extCastPkg = null;
+                    extCastLabel = null;
+                    if (extPreview != null) extPreview.setFps(15);
+                }
+            }
+
+            h.postDelayed(this, 800);
+        }
+    };
+
     final Runnable castTick = new Runnable() {
         @Override
         public void run() {
@@ -2029,6 +2485,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     final CastChrome.Listener chromeListener = new CastChrome.Listener() {
         @Override
         public void onBack() {
+            if (extMode) { onExtChromeBack(); return; }
             boolean desktopMode = !vdThirdPartyForeground && remoteOwner != OWNER_APP;
             if (desktopMode && casting) {
                 // 桌面模式下左下角返回不再向VD空发Back：与底座物理Back/断开相同，两次点击后进入退出投屏二次确认。
@@ -2044,12 +2501,14 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onHome() {
+            if (extMode) { extGoHome("chrome home"); return; }
             if (tvFloatDockVisible) hideTvFloatDock("dock home");
             performHomeKey("chrome home");
         }
 
         @Override
         public void onRecents() {
+            if (extMode) { Bridge.send("key 187"); return; } // APP_SWITCH 发给外接屏
             if (tvFloatDockVisible) hideTvFloatDock("dock recents");
             panelReturnHandler = 2;
             chrome.hideRemoteFocus();
@@ -2060,6 +2519,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onApps() {
+            if (extMode) { openExtPicker(); return; }
             if (tvFloatDockVisible) hideTvFloatDock("dock apps");
             panelReturnHandler = 3;
             chrome.hideRemoteFocus();
@@ -2122,6 +2582,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onOnlyTv() {
+            if (extMode) { toggleExtInputMode(); return; }
             if (!isOnlyTvAvailable()) {
                 log("onlyTv ignored: hdmi output unavailable");
                 refreshOnlyTvUi("ignored");
@@ -2137,12 +2598,14 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
         @Override
         public void onDisconnect() {
+            if (extMode) { exitExtConsole("control bar disconnect"); return; }
             // 触摸或遥控 OK 点击“断开”都只打开二次确认，默认继续投屏；不能直接退出。
             openCastExitConfirm("disconnect button");
         }
 
         @Override
         public void onCastExitConfirmed() {
+            if (extMode) { exitExtConsole("confirmed"); return; }
             MainActivity.this.onCastExitConfirmed();
         }
 
@@ -2175,6 +2638,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             int want = (active || softScreenOff || !casting) ? View.INVISIBLE : View.VISIBLE;
             if (previewSv.getVisibility() != want) previewSv.setVisibility(want);
         }
+        invalidateTvOverlayNow();
     }
 
     /** 我们自己的浮层（应用面板）打开时，平板预览降到低帧率，把 GPU 让给 UI。 */
@@ -2517,11 +2981,19 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         refreshHome();
         refreshBeat();
+        if (extMode) h.postDelayed(this::refreshExtDisplayInfo, 300);
     }
 
     @Override
     public void onDisplayRemoved(int displayId) {
-        log("display removed " + displayId + " casting=" + casting + " tvDisp=" + tvDisplayId);
+        log("display removed " + displayId + " casting=" + casting + " tvDisp=" + tvDisplayId + " extMode=" + extMode);
+        if (extMode) {
+            h.postDelayed(() -> {
+                if (!extMode) return;
+                if (findExternal() == null) exitExtConsole("外接显示器已拔出");
+                else refreshExtDisplayInfo();
+            }, 350);
+        }
         // 热拔线：只摘电视输出；虚拟屏、播放任务、平板预览与触控全部继续。重新插线由 onDisplayAdded 自动接回。
         if (casting && tvPres != null && (tvDisplayId == displayId || findExternal() == null)) {
             detachTvPresentation("display removed " + displayId);
@@ -2544,6 +3016,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         }
         refreshOnlyTvUi("display changed " + displayId);
         refreshHome();
+        if (extMode) refreshExtDisplayInfo();
     }
 
     @Override
@@ -2564,7 +3037,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra("auto", false) && !casting) {
+        if (intent != null && intent.getBooleanExtra("auto", false) && !casting && !extMode) {
             h.postDelayed(this::startCasting, 300);
         }
     }
@@ -2578,6 +3051,12 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         refreshBeat();
         h.removeCallbacks(homeTick);
         h.post(homeTick);
+        if (extMode) {
+            if (extPreview != null) extPreview.setPaused(false);
+            Bridge.send("inj_disp " + extDispId);
+            h.removeCallbacks(extTick);
+            h.postDelayed(extTick, 200);
+        }
     }
 
     /** 投送期间宿主必须留在平板主屏最前：把 MainActivity 任务拉回 display 0（am0 固定 --display 0，不会落到 VD）。 */
@@ -2618,6 +3097,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         super.onPause();
         setBeat(false);
         h.removeCallbacks(homeTick);
+        h.removeCallbacks(extTick);
+        if (extMode && extPreview != null) extPreview.setPaused(true); // 先停拉帧，守护不持有 Surface 更无隐患
     }
 
     @Override
@@ -2672,6 +3153,7 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
 
     @Override
     public void onBackPressed() {
+        if (extMode) { onExtBackPressed(); return; }
         if (!casting && home != null && home.getVisibility() == View.VISIBLE) {
             home.handleHomeBack();
             return;
@@ -2741,6 +3223,10 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
             try { oldOnDestroy.dismiss(); } catch (Throwable ignored) { }
         }
         casting = false;
+        h.removeCallbacks(extTick);
+        if (extPreview != null) { extPreview.release(); extPreview = null; }
+        if (extMode) Bridge.send("inj_disp -1");
+        extMode = false;
         if (current == this) current = null;
         super.onDestroy();
     }
@@ -2849,50 +3335,8 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
      * 不接收触摸/焦点，不复制任何业务状态；纯桌面画常驻 Dock，App 内长按主页浮出半透明 Dock（带3秒倒计时线），
      * 抽屉/任务栏与退出确认模态单独可见。不进入 VD/Mirror、不改 App 布局或暂停预览。
      */
-    class TvDockOverlay extends View {
-        TvDockOverlay(Context c) {
-            super(c);
-            setWillNotDraw(false);
-            setClickable(false);
-            setFocusable(false);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            TvPresentation p = tvPres;
-            if (p == null || p.overlay != this || !casting || softScreenOff || chrome == null) return;
-            int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            if (chrome.isExitConfirmVisible()) {
-                chrome.drawTvExitConfirm(canvas, w, h);
-            } else {
-                int mode = computeTvOverlayMode();
-                if (mode == 3 && panel != null) {
-                    // 抽屉/任务栏最高优先：无论底层是纯桌面还是App前台，都在电视全屏显示同一份面板。
-                    panel.drawTvOverlay(canvas, w, h);
-                } else if (mode == 4) {
-                    // App 内长按主页浮出的半透明 Dock：同一 CastChrome 实例/焦点/遥测，底部细线为剩余 3 秒倒计时。
-                    float remain = 0f;
-                    if (tvFloatDockUntil > 0L) {
-                        remain = Math.max(0f, Math.min(1f,
-                                (tvFloatDockUntil - SystemClock.uptimeMillis()) / (float) TV_FLOAT_DOCK_IDLE_MS));
-                    }
-                    chrome.drawTvFloatDock(canvas, w, h, remain);
-                } else if (mode == 1) {
-                    chrome.drawTvDock(canvas, w, h);
-                }
-            }
-            // 音量条是瞬时操作反馈，叠在App/面板/Dock/确认框之上；纯桌面Dock模式也显示。
-            if (shouldDrawTvVolumeOsd()) {
-                chrome.drawTvVolume(canvas, w, h, tvVolumeOsdPercent, tvVolumeOsdMuted);
-            }
-        }
-    }
-
     class TvPresentation extends Presentation {
         SurfaceView sv;
-        TvDockOverlay overlay;
 
         TvPresentation(Context outer, Display d) {
             super(outer, d);
@@ -2902,13 +3346,18 @@ public class MainActivity extends Activity implements Mirror.Listener, DisplayMa
         protected void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
             FrameLayout r = new FrameLayout(getContext());
-            r.setBackgroundColor(Color.rgb(10, 12, 16));
+            // 不画不透明底色：窗口层保持透明（仅 Dock/音量条等覆盖层绘制时才有内容），
+            // HDMI 端 SurfaceFlinger 可以裁掉该层，只合成 SurfaceView 一层，显著降低 4K 客户端合成开销。
             sv = new SurfaceView(getContext());
+            sv.getHolder().setFixedSize(1920, 1080);
+            // SurfaceView 置顶且不透明：窗口层被它全覆盖，SF 直接裁掉不合成，HDMI 端只剩视频一层；
+            // Dock/面板/音量等覆盖层改由独立系统浮层窗口显示（空闲时不挂载），详见 ensureTvOverlayWindow()。
+            sv.setZOrderOnTop(true);
             r.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-            overlay = new TvDockOverlay(getContext());
-            r.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
             setContentView(r);
             Window w = getWindow();
+            w.setFormat(android.graphics.PixelFormat.TRANSLUCENT);
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             w.setFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,

@@ -17,6 +17,7 @@ import android.view.View;
 public class HomeView extends View {
     public interface Listener {
         void onStart();
+        void onExtConsole();
         void onResolution(int idx);
         void onFrameLimit(int hz);
         void onKeepAwake();
@@ -34,9 +35,10 @@ public class HomeView extends View {
     static final int FOCUS_FPS30 = 6;
     static final int FOCUS_FPS60 = 7;
     static final int FOCUS_FPS120 = 8;
+    static final int FOCUS_EXT_START = 9;
     static final int DIR_UP = 0, DIR_DOWN = 1, DIR_LEFT = 2, DIR_RIGHT = 3;
     static final String REMOTE_TAG = "Y700Home";
-    static final String[] FOCUS_NAMES = {"start", "res_2560x1440", "res_1920x1080", "res_3840x2160", "keep_awake", "rotate_ui", "fps_30", "fps_60", "fps_120"};
+    static final String[] FOCUS_NAMES = {"start", "res_2560x1440", "res_1920x1080", "res_3840x2160", "keep_awake", "rotate_ui", "fps_30", "fps_60", "fps_120", "ext_console"};
     int remoteFocus = FOCUS_START;  // 冷启动默认焦点：开始扩展投送
     int lastResFocus = -1;          // 离开分辨率组后记住上次停留档；-1 表示使用当前生效档
     int lastFpsFocus = FOCUS_FPS60; // 从常亮行按↑回到上次停留的帧率档
@@ -66,7 +68,7 @@ public class HomeView extends View {
     Paint pBoard, pGlow, pGlow2, pMark, pStartGradient;
     final RectF rRes0 = new RectF(), rRes1 = new RectF(), rRes2 = new RectF(),
             rFps30 = new RectF(), rFps60 = new RectF(), rFps120 = new RectF(),
-            rAwake = new RectF(), rStart = new RectF(), rRotate = new RectF();
+            rAwake = new RectF(), rStart = new RectF(), rExtStart = new RectF(), rRotate = new RectF();
 
     void initPaints() {
         if (pBoard != null) return;
@@ -278,16 +280,31 @@ public class HomeView extends View {
             canvas.drawText(extLine2, ix, c2y + 100, U.text(11f, U.DIM, U.SANS));
         } else {
             canvas.drawText("请用 USB-C 线连接 16:9 显示器 / 电视", ix, c2y + 82, U.text(11f, U.DIM, U.SANS));
-            canvas.drawText("插线后会自动进入扩展投送", ix, c2y + 100, U.text(11f, U.DIM2, U.SANS));
+            canvas.drawText("插线后可手动点下方直出控制台", ix, c2y + 100, U.text(11f, U.DIM2, U.SANS));
         }
 
-        // 底部动作按钮（左列底部）：只保留"开始扩展投送"，满屏独占，不再提供兼容镜像
+        // 底部动作按钮（左列底部）：插线时提供「显示器直出控制台」主按钮 + 旧「虚拟屏投送」次按钮；未插线保留原单按钮
         float by = 651 - 58;
-        rStart.set(lx, by, lx + lw, by + 58);
-        // 不再检查外接连接：按钮恒可点；无线缆时投送进入"仅预览"模式（便于测试）
-        U.rr(canvas, rStart.left, by, rStart.width(), 58, 16, pStartGradient);
-        U.iconPlay(canvas, rStart.centerX() - 76, rStart.centerY() - 1, 20, U.LIME_INK);
-        canvas.drawText("开始扩展投送", rStart.centerX() - 58, rStart.centerY() + 6, U.text(16f, U.LIME_INK, U.BOLD));
+        rExtStart.set(0, 0, 0, 0);
+        if (externalConnected) {
+            rExtStart.set(lx, by, lx + 326, by + 58);
+            rStart.set(lx + 340, by, lx + lw, by + 58);
+            U.rr(canvas, rExtStart.left, by, rExtStart.width(), 58, 16, U.fill(0xFF4ADEA8));
+            U.iconPlay(canvas, rExtStart.left + 20, rExtStart.centerY() - 1, 18, U.LIME_INK);
+            canvas.drawText("显示器直出控制台", rExtStart.left + 42, rExtStart.centerY() + 5.5f, U.text(15.5f, U.LIME_INK, U.BOLD));
+
+            U.rr(canvas, rStart.left, by, rStart.width(), 58, 16, U.fill(0x1A4ADEA8));
+            U.rr(canvas, rStart.left, by, rStart.width(), 58, 16, U.stroke(0x594ADEA8, 1.2f));
+            TextPaint vp = U.text(14.5f, 0xFFB8FFE8, U.MED);
+            vp.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("虚拟屏投送", rStart.centerX(), rStart.centerY() + 5f, vp);
+            vp.setTextAlign(Paint.Align.LEFT);
+        } else {
+            rStart.set(lx, by, lx + lw, by + 58);
+            U.rr(canvas, rStart.left, by, rStart.width(), 58, 16, pStartGradient);
+            U.iconPlay(canvas, rStart.centerX() - 76, rStart.centerY() - 1, 20, U.LIME_INK);
+            canvas.drawText("开始扩展投送", rStart.centerX() - 58, rStart.centerY() + 6, U.text(16f, U.LIME_INK, U.BOLD));
+        }
 
         // ---------------- 右列 ----------------
         float rx0 = 603, rw = 449;
@@ -468,6 +485,7 @@ public class HomeView extends View {
         float radius;
         switch (remoteFocus) {
             case FOCUS_START: r = rStart; radius = 16f; break;
+            case FOCUS_EXT_START: r = rExtStart; radius = 16f; break;
             case FOCUS_RES0: r = rRes0; radius = 14f; break;
             case FOCUS_RES1: r = rRes1; radius = 14f; break;
             case FOCUS_RES2: r = rRes2; radius = 14f; break;
@@ -584,8 +602,13 @@ public class HomeView extends View {
     /** 统一邻居表：返回下一焦点；无邻居返回当前焦点（按键被消费但不移动）。 */
     private int neighbor(int focus, int dir) {
         switch (focus) {
+            case FOCUS_EXT_START:
+                if (dir == DIR_UP) return FOCUS_AWAKE;
+                if (dir == DIR_RIGHT) return FOCUS_START;
+                break;
             case FOCUS_START:
                 if (dir == DIR_UP) return FOCUS_AWAKE;
+                if (dir == DIR_LEFT && externalConnected) return FOCUS_EXT_START;
                 if (dir == DIR_RIGHT) return resReturnFocus();
                 break;
             case FOCUS_RES0:
@@ -639,6 +662,9 @@ public class HomeView extends View {
         switch (f) {
             case FOCUS_START:
                 if (listener != null) listener.onStart();
+                break;
+            case FOCUS_EXT_START:
+                if (listener != null && externalConnected) listener.onExtConsole();
                 break;
             case FOCUS_RES0:
             case FOCUS_RES1:
@@ -804,7 +830,8 @@ public class HomeView extends View {
                 return true;
             }
             int hit = -1;
-            if (rStart.contains(x, y)) hit = FOCUS_START;
+            if (externalConnected && rExtStart.contains(x, y)) hit = FOCUS_EXT_START;
+            else if (rStart.contains(x, y)) hit = FOCUS_START;
             else if (rRes0.contains(x, y)) hit = FOCUS_RES0;
             else if (rRes1.contains(x, y)) hit = FOCUS_RES1;
             else if (rRes2.contains(x, y)) hit = FOCUS_RES2;
@@ -822,6 +849,7 @@ public class HomeView extends View {
                 Log.i(REMOTE_TAG, "touch focus=" + FOCUS_NAMES[hit]);
                 if (listener != null) {
                     if (hit == FOCUS_START) listener.onStart();
+                    else if (hit == FOCUS_EXT_START) listener.onExtConsole();
                     else if (hit >= FOCUS_RES0 && hit <= FOCUS_RES2) listener.onResolution(hit - FOCUS_RES0);
                     else if (hit == FOCUS_FPS30) listener.onFrameLimit(30);
                     else if (hit == FOCUS_FPS60) listener.onFrameLimit(60);

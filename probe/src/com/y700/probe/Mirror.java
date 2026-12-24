@@ -1,6 +1,8 @@
 package com.y700.probe;
 
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
+import android.opengl.GLUtils;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.opengl.EGL14;
@@ -56,6 +58,21 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
     int tex, prog, aPos, aTex, uMtx, sTexLoc;
     int curProg, curPos, curColor;
     FloatBuffer curBuf;
+    // 电视端覆盖层（Dock/面板/音量条）：MainActivity 离屏画到 Bitmap，这里上传纹理叠在电视帧上，HDMI 端始终只有一层
+    public final Object ovlLock = new Object();
+    Bitmap ovlBmp;
+    int ovlX, ovlY;
+    long ovlSeq = 0, ovlAppliedSeq = -1;
+    Bitmap ovlAppliedBmp;
+    int ovlProg, ovlAPos, ovlATex, ovlTexLoc, ovlTexId;
+    FloatBuffer ovlQuad;
+
+    public void setTvOverlayLocked(Bitmap b, int x, int y) {
+        ovlBmp = b;
+        ovlX = x;
+        ovlY = y;
+        ovlSeq++;
+    }
     volatile boolean pointerVisible;
     volatile int pointerStyle = 0; // 0=普通指针白芯；1=滚动模式青玉芯
     volatile float pointerX, pointerY;
@@ -324,6 +341,25 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         curColor = GLES20.glGetUniformLocation(curProg, "uColor");
         curBuf = ByteBuffer.allocateDirect(64 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
+        // 叠加层：普通 2D 纹理 + 预乘 alpha
+        String ovs = "attribute vec2 aP; attribute vec2 aT; varying vec2 vT; void main(){ gl_Position = vec4(aP, 0.0, 1.0); vT = aT; }";
+        String ofs = "precision mediump float; varying vec2 vT; uniform sampler2D sTex; void main(){ gl_FragColor = texture2D(sTex, vT); }";
+        int ov = compile(GLES20.GL_VERTEX_SHADER, ovs);
+        int of = compile(GLES20.GL_FRAGMENT_SHADER, ofs);
+        ovlProg = GLES20.glCreateProgram();
+        GLES20.glAttachShader(ovlProg, ov);
+        GLES20.glAttachShader(ovlProg, of);
+        GLES20.glLinkProgram(ovlProg);
+        GLES20.glGetProgramiv(ovlProg, GLES20.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("overlay link: " + GLES20.glGetProgramInfoLog(ovlProg));
+        ovlAPos = GLES20.glGetAttribLocation(ovlProg, "aP");
+        ovlATex = GLES20.glGetAttribLocation(ovlProg, "aT");
+        ovlTexLoc = GLES20.glGetUniformLocation(ovlProg, "sTex");
+        int[] ot = new int[1];
+        GLES20.glGenTextures(1, ot, 0);
+        ovlTexId = ot[0];
+        ovlQuad = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+
         float[] q = {-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1};
         quad = ByteBuffer.allocateDirect(q.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         quad.put(q).position(0);
@@ -562,9 +598,63 @@ public class Mirror implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aTex);
         drawPointer(w, h, vx, vy, vw, vh);
+        if (s == tvEgl) drawTvOverlay(w, h);
         long ts = SystemClock.elapsedRealtimeNanos();
         EGL14.eglSwapBuffers(dpy, s);
         lastSwapNs = SystemClock.elapsedRealtimeNanos() - ts;
+    }
+
+    void drawTvOverlay(int w, int h) {
+        if (ovlProg == 0) return;
+        Bitmap bmp;
+        int ox, oy;
+        synchronized (ovlLock) {
+            bmp = ovlBmp;
+            ox = ovlX;
+            oy = ovlY;
+            if (bmp == null) {
+                ovlAppliedSeq = -1;
+                ovlAppliedBmp = null;
+                return;
+            }
+            if (ovlSeq != ovlAppliedSeq || bmp != ovlAppliedBmp) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovlTexId);
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+                ovlAppliedSeq = ovlSeq;
+                ovlAppliedBmp = bmp;
+            }
+        }
+        int bw = bmp.getWidth(), bh = bmp.getHeight();
+        float x0 = (float) ox / w * 2f - 1f;
+        float x1 = (float) (ox + bw) / w * 2f - 1f;
+        float y0 = 1f - (float) oy / h * 2f;
+        float y1 = 1f - (float) (oy + bh) / h * 2f;
+        ovlQuad.clear();
+        ovlQuad.put(x0); ovlQuad.put(y0); ovlQuad.put(0f); ovlQuad.put(0f);
+        ovlQuad.put(x0); ovlQuad.put(y1); ovlQuad.put(0f); ovlQuad.put(1f);
+        ovlQuad.put(x1); ovlQuad.put(y0); ovlQuad.put(1f); ovlQuad.put(0f);
+        ovlQuad.put(x1); ovlQuad.put(y1); ovlQuad.put(1f); ovlQuad.put(1f);
+        ovlQuad.position(0);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glUseProgram(ovlProg);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ovlTexId);
+        GLES20.glUniform1i(ovlTexLoc, 0);
+        ovlQuad.position(0);
+        GLES20.glEnableVertexAttribArray(ovlAPos);
+        GLES20.glVertexAttribPointer(ovlAPos, 2, GLES20.GL_FLOAT, false, 16, ovlQuad);
+        ovlQuad.position(2);
+        GLES20.glEnableVertexAttribArray(ovlATex);
+        GLES20.glVertexAttribPointer(ovlATex, 2, GLES20.GL_FLOAT, false, 16, ovlQuad);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(ovlAPos);
+        GLES20.glDisableVertexAttribArray(ovlATex);
+        GLES20.glDisable(GLES20.GL_BLEND);
     }
 
     // YoloMouse 风格经典鼠标箭头：大号亮粉填充 + 粗黑描边 + 浅粉高光；滚动模式换高亮青绿以区分状态。

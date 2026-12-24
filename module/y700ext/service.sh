@@ -22,26 +22,23 @@ done
 
 APK=/data/adb/modules/y700ext/app/Y700Probe.apk
 start_daemon() {
-  if [ -f "$APK" ]; then
+  if [ -f "$APK" ] && ! ps -A -o NAME 2>/dev/null | grep -q '^app_process$'; then
     CLASSPATH=$APK /system/bin/nohup /system/bin/app_process /system/bin com.y700.probe.Injector >>/data/local/tmp/y700inj.log 2>&1 &
   fi
 }
 start_daemon
 
-# 守护循环：保持 root 守护进程常驻 + HDMI(DP-1) 插入时自动拉起扩展投送
+# 守护循环：保持 root 守护进程常驻；HDMI(DP-1) 插入只亮屏识别，不自动拉起 App（用户手动点进控制台）
 (
   sleep 2
   last=""
   while true; do
-    if ! ps -A -o NAME 2>/dev/null | grep -q '^app_process$'; then
-      start_daemon
-    fi
+    start_daemon
     appops get com.y700.probe GET_INSTALLED_APP 2>/dev/null | grep -q 'allow' || appops set com.y700.probe GET_INSTALLED_APP allow >/dev/null 2>&1
     appops get com.y700.probe SYSTEM_ALERT_WINDOW 2>/dev/null | grep -q 'allow' || appops set com.y700.probe SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
     cur=$(cat /sys/class/drm/card0-DP-1/status 2>/dev/null)
     if [ "$cur" = "connected" ] && [ "$last" != "connected" ]; then
       /system/bin/input keyevent 224 >/dev/null 2>&1
-      /system/bin/am start --display 0 -n com.y700.probe/.MainActivity --ez auto true >/dev/null 2>&1
     fi
     last="$cur"
     sleep 1

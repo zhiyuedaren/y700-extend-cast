@@ -63,6 +63,8 @@ public class CastChrome extends View {
     int hdmiBoostDb = 0; // HDMI 声音增强档位（0=关，3/6/9/12/15/18 dB）；root 守护在 HDMI 输出时实际启用 LoudnessEnhancer 目标增益
     boolean hdmiPresent = false; // 仅外接 HDMI 输出可用时允许“仅电视”开关操作，否则置灰
     boolean onlyTvOn = false;    // true=停止平板预览渲染，只保留电视输出与VD/解码
+    boolean extMode = false;     // 直出控制台模式：原「仅电视」槽位改作 直接触控/触控板 切换
+    boolean extTouchpad = false;
 
     float s = 1f, offX = 0f, offY = 0f;
     int pressed = -1;
@@ -181,6 +183,14 @@ public class CastChrome extends View {
     }
 
     /** 仅电视开关状态：无 HDMI 输出时恒置灰且不可操作。 */
+    public void setExtMode(boolean on, boolean touchpad) {
+        if (extMode != on || extTouchpad != touchpad) {
+            extMode = on;
+            extTouchpad = touchpad;
+            invalidate();
+        }
+    }
+
     public void setOnlyTvState(boolean hdmi, boolean on) {
         boolean nOn = hdmi && on;
         boolean ch = hdmiPresent != hdmi || onlyTvOn != nOn || (remoteFocus == 10 && !hdmi);
@@ -400,7 +410,7 @@ public class CastChrome extends View {
 
     public void showRemoteFocus(int h) {
         if (rectOfHandler(h) == null) h = 3;
-        if (h == 10 && !hdmiPresent) h = 9;
+        if (h == 10 && !hdmiPresent && !extMode) h = 9;
         boolean ch = !remoteFocusVisible || remoteFocus != h || remoteOkHeld;
         remoteFocusVisible = true;
         remoteFocus = h;
@@ -440,7 +450,7 @@ public class CastChrome extends View {
                 if (ev.getRepeatCount() == 0) {
                     if (!remoteFocusVisible) { remoteFocusVisible = true; }
                     int h = remoteFocus;
-                    if (h == 10 && !hdmiPresent) return true;
+                    if (h == 10 && !hdmiPresent && !extMode) return true;
                     if (h == 9) {
                         // 声音增强：按下沿立即切换一次，不等 UP；即使上一次 UP 丢失/过快也不吞下一次按键。
                         remoteOkHeld = false;
@@ -539,7 +549,20 @@ public class CastChrome extends View {
         c.drawText(bl, br.centerX(), br.top + 60f, bt);
         bt.setTextAlign(Paint.Align.LEFT);
 
-        // 仅电视开关：默认关；只有 HDMI 输出就绪可操作，拔线置灰并强制恢复平板预览。
+        // 仅电视开关：默认关；只有 HDMI 输出就绪可操作，拔线置灰并强制恢复平板预览。直出模式改作触控模式切换。
+        if (extMode) {
+            RectF tr = rOnlyTv;
+            boolean tp = pressed == 10;
+            U.rr(c, tr.left, tr.top, tr.width(), tr.height(), 20f,
+                    U.fill(tp ? 0x3D4ADEA8 : 0x2E4ADEA8));
+            U.rr(c, tr.left, tr.top, tr.width(), tr.height(), 20f,
+                    U.stroke(tp ? 0xCC4ADEA8 : 0xAA4ADEA8, 1.4f));
+            TextPaint tl = U.text(15f, 0xFFB8FFE8, U.BOLD);
+            tl.setTextAlign(Paint.Align.CENTER);
+            c.drawText(extTouchpad ? "触控板" : "直接触控", tr.centerX(), tr.top + 48f, tl);
+            c.drawText("切换模式", tr.centerX(), tr.top + 68f, U.text(10.5f, MUTED, U.SANS));
+            tl.setTextAlign(Paint.Align.LEFT);
+        } else {
         RectF tr = rOnlyTv;
         boolean enabled = hdmiPresent;
         boolean ton = enabled && onlyTvOn;
@@ -567,6 +590,7 @@ public class CastChrome extends View {
         tl.setTextAlign(Paint.Align.CENTER);
         c.drawText("仅电视", tr.centerX(), tr.top + 60f, tl);
         tl.setTextAlign(Paint.Align.LEFT);
+        }
 
         // 翻转界面（手动切换横屏朝向）
         RectF rr = rRotate;
@@ -999,7 +1023,7 @@ public class CastChrome extends View {
         if (rDisc.contains(x, y)) return 6;
         if (hitBoost(x, y)) return 9;
         if (rBypass.contains(x, y)) return 11;
-        if (rOnlyTv.contains(x, y)) return hdmiPresent ? 10 : -1;
+        if (rOnlyTv.contains(x, y)) return (extMode || hdmiPresent) ? 10 : -1;
         if (rRotate.contains(x, y)) return 7;
         if (rSleep.contains(x, y)) return 8;
         return -1;
@@ -1019,7 +1043,7 @@ public class CastChrome extends View {
             case 6: listener.onDisconnect(); break;
             case 9: listener.onHdmiBoost(); break;
             case 11: listener.onBypassToggle(); break;
-            case 10: if (hdmiPresent) listener.onOnlyTv(); break;
+            case 10: if (extMode || hdmiPresent) listener.onOnlyTv(); break;
             case 7: listener.onRotateUi(); break;
             case 8: listener.onSleepNow(); break;
             default: break;

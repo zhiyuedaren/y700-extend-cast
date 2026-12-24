@@ -1142,6 +1142,7 @@ public class Injector {
                     }
                 }
                 log("fifo closed");
+                injDisp = -1; // 安全兜底：App 断开/崩溃时注入目标自动复位，绝不残留打到外接屏
                 resetAudioBoost("fifo_closed");
                 setSoftwareRemoteCapture(false);
                 setRemoteGrab(false);
@@ -1214,6 +1215,11 @@ public class Injector {
                     p[4], line.substring(line.indexOf(p[4]) + p[4].length()).trim());
         } else if (cmd.equals("ext_home") && p.length >= 2) {
             extHome(Integer.parseInt(p[1]));
+        } else if (cmd.equals("ext_cast") && p.length >= 6) {
+            // ext_cast <tokenMs> <displayId> <pkg> <cls> <prevPkgOrDash>
+            extCastLaunch(Long.parseLong(p[1]), Integer.parseInt(p[2]), p[3], p[4], p[5]);
+        } else if (cmd.equals("ext_clean") && p.length >= 2) {
+            extCleanTasks(Integer.parseInt(p[1]));
         } else if (cmd.equals("hdmi_boost") && p.length >= 2) {
             setAudioBoostDb(Integer.parseInt(p[1]));
         } else if (cmd.equals("bypass") && p.length >= 2) {
@@ -1251,7 +1257,7 @@ public class Injector {
                     0, 0, 0, InputDevice.SOURCE_KEYBOARD);
             boolean r1 = injSmart(d);
             boolean r2 = injSmart(u);
-            log("key " + code + " disp=" + displayId + " r=" + r1 + "/" + r2);
+            log("key " + code + " disp=" + injDisplay() + " r=" + r1 + "/" + r2);
         } else if (cmd.equals("txt") && p.length >= 2) {
             String text = new String(android.util.Base64.decode(p[1], android.util.Base64.NO_WRAP), "UTF-8");
             KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
@@ -1549,7 +1555,7 @@ public class Injector {
             MotionEvent u = mouseEvent(now, t2, MotionEvent.ACTION_UP, 0, x, y, 0, 0);
             boolean r2 = inj(u);
             u.recycle();
-            log("mouse click " + x + "," + y + " disp=" + displayId + " r=" + r1 + "/" + r2);
+            log("mouse click " + x + "," + y + " disp=" + injDisplay() + " r=" + r1 + "/" + r2);
         } catch (Throwable t) {
             log("mc err " + t);
         }
@@ -2405,13 +2411,184 @@ public class Injector {
         }, "ext-launch").start();
     }
 
-    /** 外接屏回桌面（ZUI 扩展桌面 SecondaryDisplayLauncher）。失败时 App 可退回注入 HOME 键。 */
+    /** 外接屏回桌面（ZUI 扩展桌面 SecondaryDisplayLauncher），先抑制画中画防止播放器缩成电视角落小窗。 */
     static void extHome(final int d) {
         if (d <= 0) return;
         new Thread(() -> {
+            java.util.Map<String, String> pipSaved = suppressPipForHome(d);
             String r = shOut("/system/bin/am start --display " + d + " --windowingMode 1 -n com.zui.launcher/.secondarydisplay.SecondaryDisplayLauncher");
             log("ext_home d=" + d + " out=" + (r.isEmpty() ? "ok" : r.replace('\n', ' ')));
+            try { Thread.sleep(800); } catch (InterruptedException ignored) { }
+            if (pipSaved != null && !pipSaved.isEmpty()) restorePipAfterHome(pipSaved);
         }, "ext-home").start();
+    }
+
+    /** 仅移除指定 display 上匹配 pkg 的任务（removeTask，不 force-stop，绝不影响平板主屏同一 App）。返回移除个数。 */
+    static int removePkgTasksOnDisplaySync(int d, String pkg) {
+        if (d <= 0 || pkg == null || pkg.isEmpty() || "com.y700.probe".equals(pkg)) return 0;
+        int removed = 0;
+        try {
+            Object svc = atmService();
+            java.lang.reflect.Method rm = findMethod(svc, "removeTask", 1);
+            if (rm == null) return 0;
+            for (Object t : tasksOnDisplay(svc, d)) {
+                android.content.ComponentName cn = componentOfTask(t);
+                if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                int tid = taskIdOf(t);
+                if (tid > 0) {
+                    try { rm.invoke(svc, tid); removed++; } catch (Throwable e) { log("ext rm task err " + e); }
+                }
+            }
+        } catch (Throwable t) {
+            log("removePkgTasksOnDisplay err " + t);
+        }
+        return removed;
+    }
+
+    /** 退出直出控制台清理：只移除 ext 上的第三方应用任务（保留 ZUI launcher/systemui/输入法），不 force-stop。 */
+    static void extCleanTasks(final int d) {
+        if (d <= 0) return;
+        new Thread(() -> {
+            int removed = 0;
+            try {
+                Object svc = atmService();
+                java.lang.reflect.Method rm = findMethod(svc, "removeTask", 1);
+                if (rm == null) return;
+                for (Object t : tasksOnDisplay(svc, d)) {
+                    android.content.ComponentName cn = componentOfTask(t);
+                    if (cn == null) continue;
+                    String pkg = cn.getPackageName();
+                    if (pkg == null || "com.y700.probe".equals(pkg) || "com.zui.launcher".equals(pkg)
+                            || pkg.startsWith("com.android.systemui") || pkg.startsWith("com.zui.")) continue;
+                    int tid = taskIdOf(t);
+                    if (tid > 0) {
+                        try { rm.invoke(svc, tid); removed++; } catch (Throwable ignored) { }
+                    }
+                }
+            } catch (Throwable t) {
+                log("ext_clean err " + t);
+            }
+            log("ext_clean done d=" + d + " removed=" + removed);
+        }, "ext-clean").start();
+    }
+
+    static void writeExtLaunchResult(long token, int d, int ok, String pkg, int l, int t, int r, int b) {
+        File dir = sharedDir;
+        if (dir == null) dir = new File("/data/user/0/com.y700.probe/files");
+        String line = "result " + token + " " + d + " " + ok + " " + pkg + " " + l + " " + t + " " + r + " " + b + "\n";
+        File tmp = new File(dir, "ext_launch.tmp");
+        File out = new File(dir, "ext_launch.txt");
+        try (FileOutputStream fo = new FileOutputStream(tmp)) {
+            fo.write(line.getBytes("UTF-8"));
+        } catch (Throwable e) {
+            log("ext_launch write tmp err " + e);
+            return;
+        }
+        tmp.setReadable(true, false);
+        if (!tmp.renameTo(out)) {
+            try (FileOutputStream fo = new FileOutputStream(out)) {
+                fo.write(line.getBytes("UTF-8"));
+            } catch (Throwable ignored) { }
+            out.setReadable(true, false);
+            tmp.delete();
+        }
+    }
+
+    /**
+     * 直出控制台「点一个 App 投到显示器」：关旧开新（prevPkg 与本次不同则先 removeTask 关旧）→ 启动到 ext
+     * → 校验落点在 ext（不在则迁移）→ ZUI freeform 兜底 resize 铺满物理全屏 → 写 files/ext_launch.txt 结果。
+     */
+    static void extCastLaunch(final long token, final int d, final String pkg, final String cls, final String prevPkg) {
+        if (!pkg.matches("[A-Za-z0-9_.]+") || !cls.matches("[A-Za-z0-9_.$]+")) return;
+        if ("com.y700.probe".equals(pkg) || d <= 0) return;
+        new Thread(() -> {
+            java.util.Map<String, String> pipSaved = suppressPipForHome(d);
+            try {
+                android.hardware.display.DisplayManager dm =
+                        (android.hardware.display.DisplayManager) ctx().getSystemService(android.content.Context.DISPLAY_SERVICE);
+                android.view.Display disp = dm != null ? dm.getDisplay(d) : null;
+                if (disp == null || disp.getMode() == null) {
+                    writeExtLaunchResult(token, d, 0, pkg, 0, 0, 0, 0);
+                    return;
+                }
+                int mw = disp.getMode().getPhysicalWidth(), mh = disp.getMode().getPhysicalHeight();
+                writeExtLaunchResult(token, d, -1, pkg, 0, 0, mw, mh); // -1 = 启动中
+
+                Object svc = atmService();
+                if (prevPkg != null && !"-".equals(prevPkg) && !prevPkg.equals(pkg)) {
+                    int rm = removePkgTasksOnDisplaySync(d, prevPkg);
+                    log("ext_cast close prev pkg=" + prevPkg + " removed=" + rm);
+                    if (rm > 0) Thread.sleep(250);
+                }
+
+                // 若该 App 任务已在平板主屏，先迁到 ext 复用原进程；再显式在 ext 启动目标 Activity
+                try {
+                    java.lang.reflect.Method mv = findMethod(svc, "moveRootTaskToDisplay", 2);
+                    if (mv != null) {
+                        for (Object t : tasksOnDisplay(svc, 0)) {
+                            android.content.ComponentName cn = componentOfTask(t);
+                            if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                            int id = taskIdOf(t);
+                            if (id > 0) {
+                                try { mv.invoke(svc, id, d); log("ext_cast pre-move task=" + id + " 0->" + d); } catch (Throwable ignored) { }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+
+                String out = shOut("/system/bin/am start --display " + d + " --windowingMode 1 -n " + pkg + "/" + cls);
+                if (!out.isEmpty()) log("ext_cast am out> " + out.replace('\n', ' '));
+                ensureLaunchOnVd(d, pkg, "-n " + pkg + "/" + cls);
+
+                int tid = -1;
+                long end = SystemClock.uptimeMillis() + 3000;
+                while (SystemClock.uptimeMillis() < end) {
+                    for (Object t : tasksOnDisplay(svc, d)) {
+                        android.content.ComponentName cn = componentOfTask(t);
+                        if (cn != null && pkg.equals(cn.getPackageName())) { tid = taskIdOf(t); break; }
+                    }
+                    if (tid > 0) break;
+                    Thread.sleep(100);
+                }
+                if (tid <= 0) {
+                    writeExtLaunchResult(token, d, 0, pkg, 0, 0, 0, 0);
+                    log("ext_cast FAIL task not on ext d=" + d + " pkg=" + pkg);
+                    return;
+                }
+
+                // ZUI PC 模式常落成 freeform 小窗：resize 到全屏物理尺寸并复查 bounds（最多 3 次）
+                int l = 0, tp = 0, r = 0, b = 0;
+                boolean full = false;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    shOut("/system/bin/am task resize " + tid + " 0 0 " + mw + " " + mh);
+                    Thread.sleep(280);
+                    for (Object t : tasksOnDisplay(svc, d)) {
+                        if (taskIdOf(t) != tid) continue;
+                        Object bo = fieldOf(t, "bounds");
+                        if (bo instanceof android.graphics.Rect) {
+                            android.graphics.Rect rc = (android.graphics.Rect) bo;
+                            l = rc.left; tp = rc.top; r = rc.right; b = rc.bottom;
+                            full = Math.abs(l) <= 4 && Math.abs(tp) <= 4
+                                    && Math.abs(r - mw) <= 12 && Math.abs(b - mh) <= 12;
+                        }
+                        break;
+                    }
+                    if (full) break;
+                    log("ext_cast bounds not full attempt=" + attempt + " " + l + "," + tp + " " + r + "x" + b);
+                }
+                log("ext_cast final task=" + tid + " full=" + full + " bounds=" + l + "," + tp + " " + r + "x" + b);
+                writeExtLaunchResult(token, d, full ? 1 : 0, pkg, l, tp, r, b);
+                writeTasksSnapshot(d, tasksOnDisplay(svc, d));
+            } catch (Throwable t) {
+                log("ext_cast err " + t);
+                writeExtLaunchResult(token, d, 0, pkg, 0, 0, 0, 0);
+            } finally {
+                if (pipSaved != null && !pipSaved.isEmpty()) {
+                    try { Thread.sleep(800); } catch (InterruptedException ignored) { }
+                    restorePipAfterHome(pipSaved);
+                }
+            }
+        }, "ext-cast-launch").start();
     }
 
     static void launchOnVd(final int vd, final String rest) {
