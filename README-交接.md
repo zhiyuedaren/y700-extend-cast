@@ -377,3 +377,13 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 3. 按 `docs/设计文档-v0.3.md` 与 `ui/mockup-v0.3.html` 走查首页、投送中界面、控制条、应用抽屉/桌面与当前实现的差异并打磨（注意兼容镜像已删）。
 4. 回归：双指、滚动、长按、应用抽屉固定/取消、最近任务、关闭投送后 TV 回 PC 桌面/平板回桌面、重启恢复、异常断电后无残留。
 5. 性能与画质（1080p / 1440p / 4K），收尾清理调试日志与临时脚本，必要时把 VdProvider 等弃用代码删掉，统一 versionCode。
+
+## 9. 2026-12-24 新增：插线帧率崩溃根因 & 扩展直出方案（重要，接手先读）
+
+> 完整调研/测试/交接文档：**`docs/扩展直出与插线帧率-调研测试交接.md`**（根因证据、对照实验、ZUI 多屏/触摸板调研、新架构方案 B、抓帧回显探针与延迟/画质实测数据、踩坑、复现命令）。这里只放索引：
+
+- **插线 4K60 崩帧根因（旧虚拟屏投送）**：SF 主线程串行合成 3 块屏，HDMI 侧 CLIENT 合成 + DRM 提交等 vblank 占 10~15ms/帧；`48dd599` 给 VD 钉死 30Hz 档期 + `8b4b9db` 合成泵每帧强制合成后，一旦超时 VD 档期被连续跳过 → `[MIRROR] fps` 空档 200ms~3s。60Hz VD 对照稳定；**原生扩展模式 4K60 实测 SF composite 仅 3.6ms，4K60 本身不是瓶颈**。
+- **新架构定案（方案 B）**：第三方 app 直接全屏跑在外接 HDMI 屏（displayId 动态，当前 137）原生渲染；root 守护 `SurfaceFlingerAIDL` transact 7 取 token + `android.window.ScreenCapture.captureDisplay(DisplayCaptureArgs.setSize)` 抓外接屏 → GPU 贴到平板 SurfaceView 回显；平板触摸映射后注入外接屏；Dock 数据两侧共享（ZUI 模型：hotseat `-101` 共享、工作区按屏独立）。系统镜像模式因比例/不满屏已排除。
+- **抓帧回显实测**（探针 `CapPreview.java`/`CapPreviewActivity.java`/`ClockProbeActivity.java`，未收编正式代码）：4K 源→720p/1080p/1440p/3K(3040×1710) 四档均 57~60fps，captureDisplay 4~6ms；端到端延迟 p50 39ms / p95 40ms（快态；深管线态 77~89ms）；回显尺寸规则 `min(源分辨率, 平板 16:9 区域 3040×1710)`；3K 抓帧对电视输出无影响。
+- **现状**：`frame_limit_hz=60`（临时）、137 全屏视界 MPV、平板触摸板前台、守护正常、探针改动在工作区未提交；未做正式架构改造。
+- **接手先做**：§8「下一步」清单；特别注意守护持有 Surface 失效会 hwui 原生 abort（重装/强杀 App 前先停抓帧或先杀守护）。
