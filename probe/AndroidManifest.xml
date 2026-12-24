@@ -33,6 +33,20 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|screenLayout|density|keyboardHidden|smallestScreenSize|uiMode" />
         <activity
+            android:name=".CapPreviewActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|screenLayout|density|keyboardHidden|smallestScreenSize|uiMode" />
+        <activity
+            android:name=".ClockProbeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|screenLayout|density|keyboardHidden|smallestScreenSize|uiMode" />
+        <activity
             android:name=".PadTestActivity"
             android:exported="true"
             android:allowEmbedded="true"

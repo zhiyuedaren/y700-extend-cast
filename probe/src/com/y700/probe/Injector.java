@@ -42,6 +42,10 @@ public class Injector {
     static Method inject;
     static Method setDisplayId;
     static volatile int displayId = -1;
+    /** 注入目标屏覆盖（新架构：外接 HDMI 屏）；<=0 时沿用 displayId（虚拟屏）。 */
+    static volatile int injDisp = -1;
+
+    static int injDisplay() { return injDisp > 0 ? injDisp : displayId; }
 
     // 以下 ime_on/ime_off 仅为旧调试命令保留：App 已改为投送期间不改系统默认输入法。
     // 原因：ZUI/微信输入法会吞掉守护进程合成的 txt/key 按键注入，但虚拟屏上的系统输入法本身
@@ -1156,7 +1160,7 @@ public class Injector {
 
     static boolean injMode(InputEvent ev, int mode) throws Exception {
         if (inject == null) return false;
-        int d = displayId;
+        int d = injDisplay();
         setDisplayId.invoke(ev, d);
         Object r = inject.invoke(im, ev, mode);
         return Boolean.TRUE.equals(r);
@@ -1202,6 +1206,14 @@ public class Injector {
                 setSoftwareRemoteCapture(false);
                 if (SYSTEM_HANGUP_ENABLED) hangupDisarm();
             }
+        } else if (cmd.equals("inj_disp") && p.length >= 2) {
+            injDisp = Integer.parseInt(p[1]);
+            log("injDisp=" + injDisp);
+        } else if (cmd.equals("ext_launch") && p.length >= 6) {
+            extLaunch(Integer.parseInt(p[1]), Integer.parseInt(p[2]), Integer.parseInt(p[3]),
+                    p[4], line.substring(line.indexOf(p[4]) + p[4].length()).trim());
+        } else if (cmd.equals("ext_home") && p.length >= 2) {
+            extHome(Integer.parseInt(p[1]));
         } else if (cmd.equals("hdmi_boost") && p.length >= 2) {
             setAudioBoostDb(Integer.parseInt(p[1]));
         } else if (cmd.equals("bypass") && p.length >= 2) {
@@ -1431,7 +1443,7 @@ public class Injector {
         }
     }
 
-    static void handleTouch(String[] p) throws Exception {        if (displayId <= 0) return;
+    static void handleTouch(String[] p) throws Exception {        if (injDisplay() <= 0) return;
         // mt <action> <idx> <dt> <et> <n> <x> <y> <pid> ...
         int masked = Integer.parseInt(p[1]);
         int idx = Integer.parseInt(p[2]);
@@ -1484,7 +1496,7 @@ public class Injector {
         if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_UP
                 || masked == MotionEvent.ACTION_POINTER_DOWN || masked == MotionEvent.ACTION_POINTER_UP) {
             log("mt act=" + masked + " idx=" + idx + " n=" + n + " x0=" + p[6] + " y0=" + p[7]
-                    + " disp=" + displayId + " r=" + r
+                    + " disp=" + injDisplay() + " r=" + r
                     + " age=" + age + "ms inj=" + cost + "ms mode=" + imode + " prof=" + touchProfile);
         }
     }
@@ -1513,7 +1525,7 @@ public class Injector {
     }
 
     static void mouseHover(float x, float y) {
-        if (displayId <= 0) return;
+        if (injDisplay() <= 0) return;
         long now = SystemClock.uptimeMillis();
         MotionEvent ev = mouseEvent(now, now, MotionEvent.ACTION_HOVER_MOVE, 0, x, y, 0, 0);
         try {
@@ -1525,7 +1537,7 @@ public class Injector {
     }
 
     static void mouseClick(float x, float y) {
-        if (displayId <= 0) return;
+        if (injDisplay() <= 0) return;
         long now = SystemClock.uptimeMillis();
         MotionEvent h = mouseEvent(now, now, MotionEvent.ACTION_HOVER_MOVE, 0, x, y, 0, 0);
         MotionEvent d = mouseEvent(now, now, MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY, x, y, 0, 0);
@@ -1549,7 +1561,7 @@ public class Injector {
     static volatile int scrollLogCount = 0;
 
     static void mouseScroll(float x, float y, float v, float hscroll) {
-        if (displayId <= 0) return;
+        if (injDisplay() <= 0) return;
         long now = SystemClock.uptimeMillis();
         MotionEvent ev = mouseEvent(now, now, MotionEvent.ACTION_SCROLL, 0, x, y, v, hscroll);
         try {
@@ -2135,6 +2147,45 @@ public class Injector {
                                 reply.writeInt(1);
                                 return true;
                             }
+                            case 10: { // 拉取式抓一帧外接屏：入参 (int displayId, int capW, int capH)
+                                data.enforceInterface("y700vd");
+                                int dispId = data.readInt();
+                                int capW = data.readInt();
+                                int capH = data.readInt();
+                                long token = android.os.Binder.clearCallingIdentity();
+                                ScreenCaptureSource.Frame fr = null;
+                                String err = null;
+                                try {
+                                    fr = ScreenCaptureSource.captureOnce(dispId, capW, capH);
+                                    err = fr.err;
+                                } catch (Throwable t) {
+                                    err = String.valueOf(t);
+                                } finally {
+                                    android.os.Binder.restoreCallingIdentity(token);
+                                }
+                                reply.writeNoException();
+                                reply.writeString(err);
+                                reply.writeString(fr != null && fr.cs != null ? fr.cs.getName() : null);
+                                reply.writeInt(fr != null && fr.secure ? 1 : 0);
+                                reply.writeLong(fr != null ? fr.capMs : 0L);
+                                if (fr != null && fr.hb != null) {
+                                    try {
+                                        reply.writeInt(1);
+                                        fr.hb.writeToParcel(reply, 0);
+                                    } finally {
+                                        fr.hb.close(); // 守护侧副本立即关闭，句柄已随 Parcel 复制给 App
+                                    }
+                                } else {
+                                    reply.writeInt(0);
+                                }
+                                return true;
+                            }
+                            case 11: { // 兼容空操作：拉取式无守护常驻抓帧线程，App 停止调用即停
+                                data.enforceInterface("y700vd");
+                                reply.writeNoException();
+                                reply.writeInt(1);
+                                return true;
+                            }
                             default:
                                 try {
                                     return super.onTransact(code, data, reply, flags);
@@ -2293,6 +2344,74 @@ public class Injector {
             String chk = shOut("/system/bin/cmd appops get " + e.getKey() + " PICTURE_IN_PICTURE").trim();
             log("pip home restore pkg=" + e.getKey() + " to=" + e.getValue() + " result=" + chk + (out.isEmpty() ? "" : " " + out));
         }
+    }
+
+    /**
+     * 新架构（外接屏直出）：把第三方 App 直接启动到外接 HDMI 屏并保证铺满。
+     * 命令格式：ext_launch <displayId> <w> <h> <pkg> <rest...>，rest 形如 "-n pkg/.Act"。
+     * ZUI PC 模式常把新 Activity 开成 freeform 小窗，这里在落点确认后自动 am task resize 铺满。
+     */
+    static void extLaunch(final int d, final int dw, final int dh, final String pkg, final String rest) {
+        new Thread(() -> {
+            try {
+                if (d <= 0 || pkg == null || pkg.isEmpty()) { log("ext_launch bad args d=" + d + " pkg=" + pkg); return; }
+                String cmd = "/system/bin/am start --display " + d + " --windowingMode 1 " + rest;
+                log("ext_launch exec " + cmd);
+                String out = shOut(cmd);
+                if (!out.isEmpty()) log("ext_launch out> " + out.replace('\n', ' '));
+                Object svc = atmService();
+                long end = SystemClock.uptimeMillis() + 2200;
+                int tid = -1;
+                int tries = 0;
+                while (SystemClock.uptimeMillis() < end) {
+                    tries++;
+                    for (Object t : tasksOnDisplay(svc, d)) {
+                        android.content.ComponentName cn = componentOfTask(t);
+                        if (cn != null && pkg.equals(cn.getPackageName())) { tid = taskIdOf(t); break; }
+                    }
+                    if (tid > 0) break;
+                    // 落点不在 ext：把该包在主屏的任务迁到 ext（热插拔/复用已有任务时会发生）
+                    if (tries % 4 == 0) {
+                        java.lang.reflect.Method mv = findMethod(svc, "moveRootTaskToDisplay", 2);
+                        if (mv != null) {
+                            for (Object t : tasksOnDisplay(svc, 0)) {
+                                android.content.ComponentName cn = componentOfTask(t);
+                                if (cn == null || !pkg.equals(cn.getPackageName())) continue;
+                                int id = taskIdOf(t);
+                                if (id <= 0) continue;
+                                try { mv.invoke(svc, id, d); log("ext_launch move task=" + id + " 0->" + d); } catch (Throwable e) { log("ext_launch move err " + e); }
+                            }
+                        }
+                    }
+                    Thread.sleep(90);
+                }
+                if (tid <= 0) { log("ext_launch fail: task not on ext d=" + d + " pkg=" + pkg); return; }
+                log("ext_launch task=" + tid + " pkg=" + pkg + " d=" + d);
+                if (dw > 0 && dh > 0) {
+                    String rz = shOut("/system/bin/am task resize " + tid + " 0 0 " + dw + " " + dh);
+                    log("ext_launch resize task=" + tid + " -> " + dw + "x" + dh + (rz.isEmpty() ? "" : " out=" + rz.replace('\n', ' ')));
+                    Thread.sleep(160);
+                }
+                for (Object t : tasksOnDisplay(svc, d)) {
+                    if (taskIdOf(t) != tid) continue;
+                    Object b = fieldOf(t, "bounds");
+                    if (b == null) b = fieldOf(t, "mBounds");
+                    log("ext_launch final task=" + tid + " bounds=" + b);
+                    break;
+                }
+            } catch (Throwable t) {
+                log("ext_launch err " + t);
+            }
+        }, "ext-launch").start();
+    }
+
+    /** 外接屏回桌面（ZUI 扩展桌面 SecondaryDisplayLauncher）。失败时 App 可退回注入 HOME 键。 */
+    static void extHome(final int d) {
+        if (d <= 0) return;
+        new Thread(() -> {
+            String r = shOut("/system/bin/am start --display " + d + " --windowingMode 1 -n com.zui.launcher/.secondarydisplay.SecondaryDisplayLauncher");
+            log("ext_home d=" + d + " out=" + (r.isEmpty() ? "ok" : r.replace('\n', ' ')));
+        }, "ext-home").start();
     }
 
     static void launchOnVd(final int vd, final String rest) {

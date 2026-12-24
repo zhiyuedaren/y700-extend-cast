@@ -387,3 +387,4 @@ JDK、Android SDK、adb 已集中放在 `D:\dev\tools`，各项目 / 各 AI 共�
 - **抓帧回显实测**（探针 `CapPreview.java`/`CapPreviewActivity.java`/`ClockProbeActivity.java`，未收编正式代码）：4K 源→720p/1080p/1440p/3K(3040×1710) 四档均 57~60fps，captureDisplay 4~6ms；端到端延迟 p50 39ms / p95 40ms（快态；深管线态 77~89ms）；回显尺寸规则 `min(源分辨率, 平板 16:9 区域 3040×1710)`；3K 抓帧对电视输出无影响。
 - **现状**：`frame_limit_hz=60`（临时）、137 全屏视界 MPV、平板触摸板前台、守护正常、探针改动在工作区未提交；未做正式架构改造。
 - **接手先做**：§8「下一步」清单；特别注意守护持有 Surface 失效会 hwui 原生 abort（重装/强杀 App 前先停抓帧或先杀守护）。
+- **2026-12-24 Step 1 收编已完成（取代上述守护推流模型）**：改为**拉取式**——守护 `ScreenCaptureSource` 只抓帧返回 `HardwareBuffer`（Binder `y700vd` code 10 入参 `(displayId, capW, capH)`，守护不碰 App 的 Surface），App 侧可复用 `ExtPreviewSession`（配合 `ExtPreviewClient`）在自己进程内画到预览 `SurfaceView`。50 轮 `force-stop`/`kill -9`/Surface 抖动虐机压测守护零重启、零新 tombstone、fd/线程零增长，2K 源 60.0fps（cap ~4ms / draw ~0.4ms）。详见 `docs/扩展直出与插线帧率-调研测试交接.md` §11；尚未接入 `MainActivity` S1/S2。
