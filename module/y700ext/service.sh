@@ -21,10 +21,19 @@ done
 /system/bin/appops set com.y700.probe SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1
 
 APK=/data/adb/modules/y700ext/app/Y700Probe.apk
+# 原子 mkdir 互斥锁：防止 service.sh 循环与 deploy 脚本并发重复拉起多个守护
+LOCK=/data/local/tmp/y700inj_start.lock
 start_daemon() {
-  if [ -f "$APK" ] && ! ps -A -o NAME 2>/dev/null | grep -q '^app_process$'; then
-    CLASSPATH=$APK /system/bin/nohup /system/bin/app_process /system/bin com.y700.probe.Injector >>/data/local/tmp/y700inj.log 2>&1 &
-  fi
+  [ -f "$APK" ] || return 0
+  (
+    mkdir "$LOCK" 2>/dev/null || exit 0
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+    sleep 0.3
+    if [ -z "$(pidof app_process 2>/dev/null)" ]; then
+      CLASSPATH=$APK /system/bin/nohup /system/bin/app_process /system/bin com.y700.probe.Injector >>/data/local/tmp/y700inj.log 2>&1 &
+      sleep 1
+    fi
+  )
 }
 start_daemon
 

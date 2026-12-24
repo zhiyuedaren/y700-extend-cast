@@ -43,6 +43,7 @@
             android:name=".ClockProbeActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity="com.y700.probe.clock"
             android:excludeFromRecents="true"
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|screenLayout|density|keyboardHidden|smallestScreenSize|uiMode" />
